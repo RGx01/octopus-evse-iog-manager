@@ -136,6 +136,7 @@ If you enable or disable one of them yourself, that choice is respected.
 | `sensor.…_would_be_charge_target` | The % that would be written to Octopus |
 | `sensor.…_estimated_charging_time` | Estimated time to reach the desired SoC |
 | `sensor.…_soc` | Effective SoC in use |
+| `sensor.…_desired_soc_in_use` | The desired SoC in use, flat or from the calendar. For [automations and dashboards](#using-the-desired-soc-in-automations) |
 | `sensor.…_energy_required` | Estimated gross grid energy |
 | `sensor.…_session_state` | idle / waiting / target_set |
 | `sensor.…_wait_timer` | Countdown during stabilisation delay |
@@ -219,8 +220,8 @@ can't be read, a charge started before noon is for that day and a later one for 
 
 If the car already has more than the day's SoC, the least Octopus accepts is written (5%).
 
-The **Would-be Charge Target** sensor shows which day is in use, in its
-`desired_soc_source` attribute.
+The **Desired SoC In Use** sensor shows the SoC being used, and its `source` attribute the
+day it is from.
 
 ### When the target changes
 
@@ -260,6 +261,23 @@ The next day's target needs an up-to-date SoC, or it would ask for the same char
 A lone vehicle with no plug sensor always counts as plugged in, so plugging it in isn't
 noticed. With a SoC sensor and the calendar on, its target is set after each ready-by time;
 otherwise only **Recalculate** sets a new one.
+
+### Using the desired SoC in automations
+
+Read **Desired SoC In Use** (`sensor.…_desired_soc_in_use`). It is right in either mode:
+
+| Calendar SoC | It shows | `source` |
+|---|---|---|
+| Off | **Desired SoC** | `flat` |
+| On | The **Calendar SoC** of the day the car will next be ready | `monday` … `sunday` |
+
+It follows a change within 30 seconds. With the calendar on it moves to the next day as soon
+as the ready-by time passes, so until a new target is written it is ahead of the one in
+Octopus: for the stabilisation delay, or longer for a car that is asleep or unplugged.
+
+It can only be read. To change the SoC from an automation, set **Desired SoC**, or with the
+calendar on that day's **Calendar SoC**. Turning the calendar on leaves **Desired SoC** as
+it was, to go back to.
 
 ### A different ready-by time for some days
 

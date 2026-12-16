@@ -41,6 +41,7 @@ async def async_setup_entry(
         entities.append(IOGSessionStateSensor(coordinator, entry.entry_id, name))
         entities.append(IOGWaitTimerSensor(coordinator, entry.entry_id, name))
         entities.append(IOGVehicleSocSensor(coordinator, entry.entry_id, name))
+        entities.append(IOGDesiredSocInUseSensor(coordinator, entry.entry_id, name))
         entities.append(IOGEnergyRequiredSensor(coordinator, entry.entry_id, name))
         entities.append(IOGWouldBeTargetSensor(coordinator, entry.entry_id, name))
         entities.append(IOGEstimatedChargingTimeSensor(coordinator, entry.entry_id, name))
@@ -220,6 +221,33 @@ class IOGVehicleSocSensor(IOGVehicleBaseSensor):
             "source": v.get("soc_source"),
             "has_soc_sensor": v.get("has_soc_sensor"),
         }
+
+
+class IOGDesiredSocInUseSensor(IOGVehicleBaseSensor):
+    """
+    The desired SoC in force, whether flat or from the calendar.
+
+    One place for automations and dashboards to read it. Unknown until the user's
+    values are restored at start-up, so that nothing acts on a default.
+    """
+
+    _attr_icon = "mdi:battery-check"
+    _attr_native_unit_of_measurement = PERCENTAGE
+
+    def __init__(self, coordinator: OctopusIOGCoordinator, entry_id: str, vehicle_name: str) -> None:
+        super().__init__(coordinator, entry_id, vehicle_name)
+        self._attr_unique_id = f"{entry_id}_desired_soc_in_use_{self._slug}"
+        self._attr_name = "Desired SoC In Use"
+
+    @property
+    def native_value(self) -> float | None:
+        v = self._vehicle_summary()
+        return v.get("desired_soc") if v and self.coordinator.entities_restored else None
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any]:
+        v = self._vehicle_summary()
+        return {"source": v.get("desired_soc_source")} if v else {}
 
 
 class IOGEnergyRequiredSensor(IOGVehicleBaseSensor):

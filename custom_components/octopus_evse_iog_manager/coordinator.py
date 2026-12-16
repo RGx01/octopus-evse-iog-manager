@@ -240,6 +240,11 @@ class OctopusIOGCoordinator(DataUpdateCoordinator):
                 self._plug_seen_at[name] = seen
             _LOGGER.debug("Restored '%s': state=%s", name, vs.get("state"))
 
+    @property
+    def entities_restored(self) -> bool:
+        """False during start-up, when the desired SoCs are still the defaults."""
+        return self._entities_restored
+
     @callback
     def async_entities_restored(self) -> None:
         """
