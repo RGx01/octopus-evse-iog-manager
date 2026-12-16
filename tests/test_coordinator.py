@@ -777,3 +777,82 @@ class TestCarLeftPluggedIn:
         self.at(rig, "2026-01-02T06:00")
         self.at(rig, "2026-01-02T06:10")
         assert hass.writes == [60, 30]
+
+
+class TestConnectedCar:
+    """What the charger's sensors read, whichever car is plugged in."""
+
+    @pytest.fixture
+    def rig(self, coordinator_cls, hass):
+        for name, soc in (("A", "40"), ("B", "50")):
+            hass.set(f"sensor.{name}", soc)
+            hass.set(f"binary_sensor.{name}", "off")
+        return Rig(
+            coordinator_cls, hass, [sensor_car("A"), sensor_car("B")],
+            desired={"A": 80, "B": 70},
+        ).start()
+
+    def read(self, data):
+        car = data["connected_vehicle"]
+        return (car and car["name"], data["target_percent"], data["target_set"])
+
+    def test_from_plug_in_to_unplug(self, rig, hass):
+        assert self.read(rig.data) == (None, None, False)
+        hass.set("binary_sensor.B", "on")
+        assert self.read(rig.poll()) == ("B", None, False)
+        assert self.read(rig.wait(minutes=11)) == ("B", 20, True)
+        hass.set("sensor.B", "60")
+        assert rig.poll()["connected_vehicle"]["current_soc"] == 60
+        hass.set("binary_sensor.B", "off")
+        assert self.read(rig.poll()) == (None, None, False)
+
+    def test_another_car_takes_over(self, rig, hass):
+        hass.set("binary_sensor.B", "on")
+        rig.poll()
+        rig.wait(minutes=11)
+        hass.set("binary_sensor.A", "on")
+        assert self.read(rig.poll()) == ("A", None, False)
+
+    def test_a_dropout_is_not_a_disconnection(self, rig, hass):
+        hass.set("binary_sensor.B", "on")
+        rig.poll()
+        rig.wait(minutes=11)
+        hass.set("binary_sensor.B", "unavailable")
+        assert self.read(rig.poll()) == ("B", 20, True)
+
+    def test_a_car_always_unavailable_is_not_connected(self, rig, hass):
+        hass.set("binary_sensor.A", "unavailable")
+        assert self.read(rig.poll()) == (None, None, False)
+
+    def test_connected_but_not_set_while_a_write_fails(self, rig, hass):
+        hass.error = Exception("no")
+        hass.set("binary_sensor.B", "on")
+        rig.poll()
+        assert self.read(rig.wait(minutes=11)) == ("B", None, False)
+
+    def test_recalculate_keeps_the_old_target_until_the_new_one(self, rig, hass):
+        hass.set("binary_sensor.B", "on")
+        rig.poll()
+        rig.wait(minutes=11)
+        hass.set("sensor.B", "40")
+        rig.c.request_recalculate("B")
+        assert self.read(rig.poll()) == ("B", 20, False)
+        assert self.read(rig.wait(minutes=11)) == ("B", 30, True)
+
+    def test_the_target_survives_a_restart(self, rig, hass, coordinator_cls):
+        hass.set("binary_sensor.B", "on")
+        rig.poll()
+        rig.wait(minutes=11)
+        again = Rig(
+            coordinator_cls, hass, [sensor_car("A"), sensor_car("B")],
+            desired={"A": 80, "B": 70},
+        ).start()
+        assert self.read(again.data) == ("B", 20, True)
+
+    def test_it_is_what_was_written(self, rig, hass):
+        """Raised by an older Octopus Energy integration's minimum."""
+        hass.set(TARGET, "80", min=10)
+        hass.set("sensor.B", "69")
+        hass.set("binary_sensor.B", "on")
+        rig.poll()
+        assert self.read(rig.wait(minutes=11)) == ("B", 10, True)

@@ -47,6 +47,21 @@ def vehicle_slug(vehicle_name: str) -> str:
     return vehicle_name.lower().replace(" ", "_").replace("-", "_")
 
 
+def charger_identifier(entry_id: str) -> str:
+    """Hyphenated, which no vehicle's is: a vehicle may be called "Charger"."""
+    return f"{entry_id}-charger"
+
+
+def charger_device_info(entry_id: str) -> DeviceInfo:
+    """The device for what is true of the charger, whichever vehicle is plugged in."""
+    return DeviceInfo(
+        identifiers={(DOMAIN, charger_identifier(entry_id))},
+        name="IOG · Charger",
+        manufacturer="Octopus EVSE IOG Manager",
+        model="Managed charger",
+    )
+
+
 def vehicle_device_info(entry_id: str, vehicle_name: str) -> DeviceInfo:
     """
     Return DeviceInfo that groups all of a vehicle's entities under a single

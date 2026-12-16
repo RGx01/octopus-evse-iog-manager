@@ -178,10 +178,9 @@ class OctopusIOGCoordinator(DataUpdateCoordinator):
         self._manual_soc: dict[str, float] = {n: DEFAULT_MANUAL_SOC_PERCENT for n in names}
         self._manual_plugged_in: dict[str, bool] = {n: False for n in names}
 
-        # Last results — persisted across ticks so sensors stay populated
-        self._last_calculated_target: int | None = None
-        self._last_calculation: dict | None = None
-        self._last_active_vehicle: dict | None = None
+        # The target last written for each vehicle still plugged in. Outlives the
+        # session state's return to WAITING, as it is still the one in Octopus.
+        self._written_target: dict[str, int] = {}
 
         # Set once the entities have restored the user's saved values. The first
         # refresh runs before that, with nothing but defaults to go on.
@@ -231,6 +230,8 @@ class OctopusIOGCoordinator(DataUpdateCoordinator):
             if vs.get("ready_day"):
                 self._vehicle_states[name]["ready_day"] = date.fromisoformat(vs["ready_day"])
                 self._vehicle_states[name]["written_soc"] = vs.get("written_soc")
+            if vs.get("target") is not None:
+                self._written_target[name] = vs["target"]
             if vs.get("last_soc") is not None:
                 self._last_soc[name] = vs["last_soc"]
             self._switch_agreed[name] = set(vs.get("switch_agreed") or ())
@@ -269,6 +270,7 @@ class OctopusIOGCoordinator(DataUpdateCoordinator):
                 "state": vs.get("state", STATE_IDLE),
                 "plug_detected_at": detected.isoformat() if detected else None,
                 "plug_seen_at": seen.isoformat() if seen else None,
+                "target": self._written_target.get(name),
                 "last_soc": self._last_soc.get(name),
                 "ready_day": ready_day.isoformat() if ready_day else None,
                 "written_soc": vs.get("written_soc"),
@@ -608,6 +610,19 @@ class OctopusIOGCoordinator(DataUpdateCoordinator):
 
         return winner
 
+    def _connected_vehicle(self, summaries: list[dict]) -> dict | None:
+        """
+        The vehicle plugged in at home, if any. One whose sensors have dropped out
+        mid-session still is, as the session is held.
+        """
+        for plugged_in in (True, None):
+            for v in summaries:
+                if v["plugged_in"] is plugged_in and (
+                    plugged_in or v["session_state"] != STATE_IDLE
+                ):
+                    return v
+        return None
+
     def _build_vehicle_list(self) -> list[dict]:
         result = []
         for vcfg in self._config.get(CONF_VEHICLES, []):
@@ -698,9 +713,7 @@ class OctopusIOGCoordinator(DataUpdateCoordinator):
                 if current_state != STATE_IDLE:
                     _LOGGER.info("'%s' no longer plugged in at home — resetting to IDLE", name)
                     self._vehicle_states[name] = {"state": STATE_IDLE, "plug_detected_at": None}
-                    self._last_calculated_target = None
-                    self._last_calculation = None
-                    self._last_active_vehicle = None
+                    self._written_target.pop(name, None)
                     self._schedule_session_save()
                 continue
 
@@ -791,8 +804,11 @@ class OctopusIOGCoordinator(DataUpdateCoordinator):
 
     async def _async_write_iog_target(
         self, vehicle_name: str, target_percent: int, dry_run: bool
-    ) -> None:
-        """Write the target to Octopus. Raises if it could not be written."""
+    ) -> int:
+        """
+        Write the target to Octopus and return it, as it may have been raised to
+        the least accepted. Raises if it could not be written.
+        """
         target_entity = self._resolve_iog_target_entity()
 
         if dry_run:
@@ -800,7 +816,7 @@ class OctopusIOGCoordinator(DataUpdateCoordinator):
                 "[DRY RUN] Would set %s to %d%% for '%s'",
                 target_entity or "(target entity not found)", target_percent, vehicle_name,
             )
-            return
+            return target_percent
 
         if target_entity is None:
             raise HomeAssistantError(
@@ -825,6 +841,7 @@ class OctopusIOGCoordinator(DataUpdateCoordinator):
             {ATTR_ENTITY_ID: target_entity, "value": target_percent},
             blocking=True,
         )
+        return target_percent
 
     async def _async_action_vehicle(
         self, vehicle: dict, registered_kwh: float, dry_run: bool
@@ -847,7 +864,7 @@ class OctopusIOGCoordinator(DataUpdateCoordinator):
         result = self._compute_vehicle(vehicle, registered_kwh)
 
         try:
-            await self._async_write_iog_target(name, result["target"], dry_run)
+            written = await self._async_write_iog_target(name, result["target"], dry_run)
         except Exception as err:  # noqa: BLE001 - see docstring
             failures = vs.get("write_failures", 0) + 1
             delay = write_retry_delay_seconds(failures)
@@ -866,10 +883,8 @@ class OctopusIOGCoordinator(DataUpdateCoordinator):
         vs["written_soc"] = vehicle["current_soc"] if needs_charge else None
         vs.pop("write_failures", None)
         vs.pop("retry_at", None)
+        self._written_target[name] = written
         self._schedule_session_save()
-        self._last_calculated_target = result["target"]
-        self._last_calculation = result["calc"]
-        self._last_active_vehicle = vehicle
         return True
 
     # ------------------------------------------------------------------
@@ -1002,11 +1017,16 @@ class OctopusIOGCoordinator(DataUpdateCoordinator):
                 ).get("retry_at"):
                     reason = "write_retrying"
 
+            connected = self._connected_vehicle(vehicle_summaries)
             return {
-                "active_vehicle": self._last_active_vehicle,
+                "connected_vehicle": connected,
                 "vehicle_summaries": vehicle_summaries,
-                "target_percent": self._last_calculated_target,
-                "calculation": self._last_calculation,
+                "target_percent": (
+                    self._written_target.get(connected["name"]) if connected else None
+                ),
+                "target_set": bool(
+                    connected and connected["session_state"] == STATE_TARGET_SET
+                ),
                 "dry_run": dry_run,
                 "registered_battery_kwh": registered_kwh,
                 "reason": reason,

@@ -141,6 +141,47 @@ If you enable or disable one of them yourself, that choice is respected.
 | `sensor.…_session_state` | idle / waiting / target_set |
 | `sensor.…_wait_timer` | Countdown during stabilisation delay |
 
+## Sensors for whichever car is connected
+
+The **Charger** device describes the car that is plugged in, whichever it is, so an
+automation or dashboard needn't know your cars by name.
+
+| Entity | Shows |
+|---|---|
+| `binary_sensor.iog_charger_ev_connected` | On when a car is plugged in at home |
+| `sensor.iog_charger_connected_ev` | Its name, or `None` |
+| `sensor.iog_charger_ev_soc` | Its SoC |
+| `sensor.iog_charger_ev_desired_soc` | Its desired SoC, flat or from the [calendar](#the-7-day-calendar) |
+| `sensor.iog_calculated_charge_target` | **Charge Target**: the charge to add last written to Octopus for it |
+| `binary_sensor.iog_charger_charge_target_set` | On once its target has been written |
+| `sensor.iog_manager_status` | What the integration is doing |
+
+**Connected and set are different.** **EV Connected** is about the cable. **Charge Target
+Set** is about the target, and is off while one is being worked out: for the stabilisation
+delay after a plug-in, a **Recalculate**, or a ready-by time with the calendar on, and for as
+long as Octopus refuses a write. Meanwhile **Charge Target** still shows the one before. To
+act when everything is settled, wait for **Charge Target Set** (`from: "off"` stops a restart of
+Home Assistant from counting):
+
+```yaml
+triggers:
+  - trigger: state
+    entity_id: binary_sensor.iog_charger_charge_target_set
+    from: "off"
+    to: "on"
+actions:
+  - action: notify.notify
+    data:
+      message: >-
+        {{ states('sensor.iog_charger_connected_ev') }} is at
+        {{ states('sensor.iog_charger_ev_soc') }}% and will charge to
+        {{ states('sensor.iog_charger_ev_desired_soc') }}%
+```
+
+With no car connected, the SoCs and the target are `unknown`. A lone vehicle with no plug
+sensor always counts as connected. In dry run, **Charge Target Set** still comes on, though
+nothing is written: its `dry_run` attribute says so.
+
 ## Limitations
 
 **One EVSE only.** This integration supports a single EVSE (charger) configured in
@@ -264,7 +305,11 @@ otherwise only **Recalculate** sets a new one.
 
 ### Using the desired SoC in automations
 
-Read **Desired SoC In Use** (`sensor.…_desired_soc_in_use`). It is right in either mode:
+For the car that is plugged in, whichever it is, read the charger's **EV Desired SoC**: see
+[Sensors for whichever car is connected](#sensors-for-whichever-car-is-connected).
+
+For one particular car, plugged in or not, read its **Desired SoC In Use**
+(`sensor.…_desired_soc_in_use`). It is right in either mode:
 
 | Calendar SoC | It shows | `source` |
 |---|---|---|

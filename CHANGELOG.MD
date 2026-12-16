@@ -24,7 +24,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   100% to start with. The day used is the one the car will be ready on, from Octopus's
   ready-by time, not the one it is plugged in on. A car left plugged in is given the next
   day's target after each ready-by time, if it has a SoC sensor that has changed since.
-- **A Desired SoC In Use sensor**, with the flat value or the calendar's, so automations and
+- **A Charger device, describing whichever car is plugged in**, so automations needn't know
+  your cars by name: EV Connected, Connected EV, EV SoC, EV Desired SoC, Charge Target and
+  Charge Target Set.
+- **A Desired SoC In Use sensor** for each car, with the flat value or the calendar's, so automations and
   dashboards have one thing to read whichever is on.
 - The README warns that after smart charge is switched off with the car plugged in, the
   car must be disconnected for at least a minute.
@@ -51,6 +54,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   plug sensor dropped out and came back, when both reported being plugged in.
 
 ### Changed
+- **IOG Calculated Charge Target is now Charge Target, on the Charger device**, with the same
+  entity ID. It survives a restart, its attributes follow the car's SoC, and it is no longer
+  cleared when another car is unplugged. IOG Manager Status moves there too.
 - **A SoC sensor that is unavailable no longer blocks the write.** The last SoC it gave
   is used, and is remembered across a restart. A car asleep at home hasn't used any.
 - **Recalculate is available for every vehicle.** It was disabled where a plug sensor

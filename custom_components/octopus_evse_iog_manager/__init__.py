@@ -11,11 +11,11 @@ from homeassistant.helpers.storage import Store
 
 from .const import CONF_VEHICLE_NAME, CONF_VEHICLES, DOMAIN, SERVICE_RECALCULATE
 from .coordinator import STORAGE_VERSION, OctopusIOGCoordinator
-from .entity import vehicle_slug
+from .entity import charger_identifier, vehicle_slug
 
 _LOGGER = logging.getLogger(__name__)
 
-PLATFORMS = ["sensor", "number", "button", "switch"]
+PLATFORMS = ["binary_sensor", "sensor", "number", "button", "switch"]
 
 
 def _cleanup_orphaned_devices(hass: HomeAssistant, entry: ConfigEntry) -> None:
@@ -31,7 +31,7 @@ def _cleanup_orphaned_devices(hass: HomeAssistant, entry: ConfigEntry) -> None:
     valid_identifiers = {
         f"{entry.entry_id}_{vehicle_slug(v.get(CONF_VEHICLE_NAME, 'EV'))}"
         for v in entry.data.get(CONF_VEHICLES, [])
-    }
+    } | {charger_identifier(entry.entry_id)}
 
     for device in dr.async_entries_for_config_entry(device_registry, entry.entry_id):
         for domain, identifier in device.identifiers:

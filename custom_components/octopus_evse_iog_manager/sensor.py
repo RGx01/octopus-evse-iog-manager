@@ -17,7 +17,7 @@ from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
 from .const import CONF_VEHICLE_NAME, CONF_VEHICLES, DOMAIN
 from .coordinator import OctopusIOGCoordinator
-from .entity import vehicle_device_info, vehicle_slug
+from .entity import charger_device_info, vehicle_device_info, vehicle_slug
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -31,7 +31,11 @@ async def async_setup_entry(
     vehicles = entry.data.get(CONF_VEHICLES, [])
     entities: list[SensorEntity] = []
 
-    # Global sensors
+    # The charger's, about whichever vehicle is plugged in
+    names = [v.get(CONF_VEHICLE_NAME, "EV") for v in vehicles]
+    entities.append(IOGConnectedEVSensor(coordinator, entry.entry_id, names))
+    entities.append(IOGConnectedSocSensor(coordinator, entry.entry_id))
+    entities.append(IOGConnectedDesiredSocSensor(coordinator, entry.entry_id))
     entities.append(IOGTargetSensor(coordinator, entry.entry_id))
     entities.append(IOGStatusSensor(coordinator, entry.entry_id))
 
@@ -66,11 +70,100 @@ class IOGBaseSensor(CoordinatorEntity[OctopusIOGCoordinator], SensorEntity):
 
 
 # ---------------------------------------------------------------------------
-# Global sensors
+# The charger's sensors
 # ---------------------------------------------------------------------------
 
-class IOGTargetSensor(IOGBaseSensor):
-    """The charge target % that was (or would be) written to Octopus."""
+NO_VEHICLE = "None"
+
+
+class IOGChargerSensor(IOGBaseSensor):
+    """
+    About whichever vehicle is plugged in, so that automations needn't know which.
+
+    Unknown until the user's values are restored at start-up.
+    """
+
+    def __init__(self, coordinator: OctopusIOGCoordinator, entry_id: str) -> None:
+        super().__init__(coordinator, entry_id)
+        self._attr_device_info = charger_device_info(entry_id)
+
+    def _connected(self) -> dict | None:
+        if not self.coordinator.data or not self.coordinator.entities_restored:
+            return None
+        return self.coordinator.data["connected_vehicle"]
+
+
+class IOGConnectedEVSensor(IOGChargerSensor):
+    """The name of the vehicle plugged in at home, or "None"."""
+
+    _attr_icon = "mdi:car-electric"
+    _attr_device_class = SensorDeviceClass.ENUM
+
+    def __init__(
+        self, coordinator: OctopusIOGCoordinator, entry_id: str, names: list[str]
+    ) -> None:
+        super().__init__(coordinator, entry_id)
+        self._attr_unique_id = f"{entry_id}_connected_ev"
+        self._attr_name = "Connected EV"
+        self._attr_options = [NO_VEHICLE, *dict.fromkeys(names)]
+
+    @property
+    def native_value(self) -> str | None:
+        if not self.coordinator.entities_restored:
+            return None
+        v = self._connected()
+        return v["name"] if v else NO_VEHICLE
+
+
+class IOGConnectedSocSensor(IOGChargerSensor):
+    """The SoC of the vehicle plugged in at home."""
+
+    _attr_native_unit_of_measurement = PERCENTAGE
+    _attr_device_class = SensorDeviceClass.BATTERY
+
+    def __init__(self, coordinator: OctopusIOGCoordinator, entry_id: str) -> None:
+        super().__init__(coordinator, entry_id)
+        self._attr_unique_id = f"{entry_id}_connected_ev_soc"
+        self._attr_name = "EV SoC"
+
+    @property
+    def native_value(self) -> float | None:
+        v = self._connected()
+        return v["current_soc"] if v else None
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any]:
+        v = self._connected()
+        return {"source": v["soc_source"] if v else None}
+
+
+class IOGConnectedDesiredSocSensor(IOGChargerSensor):
+    """The desired SoC in use for the vehicle plugged in at home."""
+
+    _attr_icon = "mdi:battery-check"
+    _attr_native_unit_of_measurement = PERCENTAGE
+
+    def __init__(self, coordinator: OctopusIOGCoordinator, entry_id: str) -> None:
+        super().__init__(coordinator, entry_id)
+        self._attr_unique_id = f"{entry_id}_connected_ev_desired_soc"
+        self._attr_name = "EV Desired SoC"
+
+    @property
+    def native_value(self) -> float | None:
+        v = self._connected()
+        return v["desired_soc"] if v else None
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any]:
+        v = self._connected()
+        return {"source": v["desired_soc_source"] if v else None}
+
+
+class IOGTargetSensor(IOGChargerSensor):
+    """
+    The charge target % last written to Octopus for the vehicle plugged in (or in
+    dry run, that would have been).
+    """
 
     _attr_icon = "mdi:battery-charging"
     _attr_native_unit_of_measurement = PERCENTAGE
@@ -79,19 +172,21 @@ class IOGTargetSensor(IOGBaseSensor):
     def __init__(self, coordinator: OctopusIOGCoordinator, entry_id: str) -> None:
         super().__init__(coordinator, entry_id)
         self._attr_unique_id = f"{entry_id}_calculated_target"
-        self._attr_name = "IOG Calculated Charge Target"
+        self._attr_name = "Charge Target"
+        # Its entity id from before it had a device, for new installs too
+        self.entity_id = "sensor.iog_calculated_charge_target"
 
     @property
     def native_value(self) -> int | None:
-        return self.coordinator.data.get("target_percent") if self.coordinator.data else None
+        return self.coordinator.data["target_percent"] if self._connected() else None
 
     @property
     def extra_state_attributes(self) -> dict[str, Any]:
         data = self.coordinator.data
         if not data:
             return {}
-        active = data.get("active_vehicle") or {}
-        calc = data.get("calculation") or {}
+        active = self._connected() or {}
+        calc = active.get("calculation") or {}
         return {
             "active_vehicle": active.get("name"),
             "current_soc_percent": active.get("current_soc"),
@@ -108,7 +203,7 @@ class IOGTargetSensor(IOGBaseSensor):
         }
 
 
-class IOGStatusSensor(IOGBaseSensor):
+class IOGStatusSensor(IOGChargerSensor):
     """Overall integration status."""
 
     _attr_icon = "mdi:information-outline"
@@ -117,6 +212,7 @@ class IOGStatusSensor(IOGBaseSensor):
         super().__init__(coordinator, entry_id)
         self._attr_unique_id = f"{entry_id}_status"
         self._attr_name = "IOG Manager Status"
+        self.entity_id = "sensor.iog_manager_status"
 
     @property
     def native_value(self) -> str | None:
