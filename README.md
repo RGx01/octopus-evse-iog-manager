@@ -100,7 +100,7 @@ Copy `custom_components/octopus_evse_iog_manager/` into your HA `config/custom_c
 - **Charging loss (%)** — round-trip loss for this vehicle (default 10%).
 - **Rate-limit SoC (%)** — the SoC where the car tapers (e.g. 95%). Leave at 100% for no taper.
 - **Rate-limited power (kW)** — the reduced rate above the knee (used only if the knee is below 100%).
-- **SoC sensor** and **plug sensor** — both optional. Leave the SoC sensor blank to enter the vehicle's SoC by hand via its **EV SoC at Plug in** number; leave the plug sensor blank to use its Manual Plugged In switch.
+- **SoC sensor** and **plug sensor** — both optional. Leave the SoC sensor blank to enter the vehicle's SoC by hand via its **EV SoC at Plug in** number; leave the plug sensor blank to use its [Manual Plugged In switch](#the-manual-plugged-in-switch).
 
 - **Location sensor** — optional, for a car that also charges away from home. `home`
   is home, `unknown`/`unavailable` is unknown, and **anything else** (`not_home`,
@@ -122,7 +122,7 @@ If you enable or disable one of them yourself, that choice is respected.
 |---|---|
 | `number.…_desired_soc` | Target charge level you want |
 | `number.…_manual_soc` | **EV SoC at Plug in** — the SoC to use for vehicles with no SoC sensor (disabled if a sensor is configured) |
-| `switch.…_manual_plugged_in` | Says the vehicle is plugged in at home, whatever its sensors say (disabled for a lone vehicle with no plug sensor) |
+| `switch.…_manual_plugged_in` | Says the vehicle is plugged in at home, whatever its sensors say (disabled for a lone vehicle with no plug sensor). See [The Manual Plugged In switch](#the-manual-plugged-in-switch) |
 | `button.…_recalculate` | Recalculate and (if applicable) write the target |
 | `sensor.…_would_be_charge_target` | The % that would be written to Octopus |
 | `sensor.…_estimated_charging_time` | Estimated time to reach the desired SoC |
@@ -150,9 +150,11 @@ reaching `TARGET_SET` — which requires all of:
 
 - the vehicle is plugged in (a lone vehicle with no plug sensor always counts as
   plugged in),
-- the stabilisation delay has elapsed (skipped for manual-SoC vehicles),
+- the stabilisation delay has elapsed (skipped when you press Recalculate for a
+  vehicle without a SoC sensor),
 - there is a **real** SoC reading, if only an earlier one,
-- if it has a location sensor, the vehicle is at home,
+- if it has a location sensor, the vehicle is at home (turning on **Manual Plugged In**
+  counts as both plugged in and at home),
 - dry run is off.
 
 If the write fails, the vehicle stays in `WAITING` and it is tried again after 1
@@ -182,26 +184,55 @@ Sensor dropouts are handled conservatively:
 
 To force a fresh write at any time, press **Recalculate**. It writes even when the
 target works out the same as last time. It doesn't write for a vehicle that is away,
-or whose location is unknown.
+or whose location is unknown, unless its **Manual Plugged In** switch is on.
 
-### A car that is asleep
-
-A car left parked for days may sleep to save its 12 V battery, and not report being
-plugged in. Turn on its **Manual Plugged In** switch, by hand or from an automation
-(a charger's own sensor, an NFC tag). It then counts as plugged in at home whatever
-its sensors say, and its target is worked out from its last known SoC, which is right
-for a car that hasn't moved.
-
-The switch turns itself off when the car's plug sensor goes from on to off, when its
-location goes from home to away, or when another vehicle is plugged in.
-
-The target is written once and isn't corrected if the car later reports a different
-SoC. If your car is slow to report after a drive, raise the stabilisation delay, or
-press **Recalculate** once it has.
+The target isn't corrected if the car later reports a different SoC. If your car is slow
+to report after a drive, raise the stabilisation delay, or press **Recalculate** once it has.
 
 The would-be target, energy and charging-time sensors update regardless of all
 this, so you can always see what it *would* do — pressing Recalculate updates
 them even with nothing plugged in.
+
+## The Manual Plugged In switch
+
+Turning it on says "this vehicle is plugged in at home", and that is believed over the
+vehicle's own sensors. It doesn't touch the charger or start a charge.
+
+**When to use it**
+
+- The vehicle has no plug sensor.
+- The vehicle is asleep. One left parked for days may sleep to save its 12 V battery, and
+  not report being plugged in. Its last known SoC is still right, as it hasn't moved.
+
+A vehicle whose plug sensor works doesn't need it. With only one vehicle and no plug sensor
+the switch is disabled, as that vehicle always counts as plugged in. It can be turned on by
+hand or from an automation (a charger's own sensor, an NFC tag).
+
+**When it is turned on**
+
+1. The vehicle counts as plugged in at home, whatever its plug and location sensors say.
+2. Any other vehicle stops counting as plugged in, and its switch turns off.
+3. The vehicle goes to `waiting` for the stabilisation delay.
+4. The target is worked out and, unless dry run is on, written to Octopus once. It uses the
+   SoC sensor or the last value that gave. With no SoC sensor it uses **EV SoC at Plug in**,
+   so set that first.
+5. The vehicle goes to `target_set`. If it was there already, nothing is written again.
+
+**It turns itself off when**
+
+- the vehicle's plug sensor goes from plugged in to unplugged,
+- its location goes from home to away, or
+- another vehicle is plugged in at home.
+
+A sensor has to agree with the switch first, so one that says "unplugged" all along, because
+the vehicle is asleep, doesn't turn it off.
+
+**Otherwise it stays on until you turn it off**, even after a restart. A vehicle with no
+plug or location sensor can't end it, so turn it off when you unplug. Left on, the next
+plug-in isn't seen as a new session and no new target is written.
+
+When it goes off the vehicle's own sensors count again, and unless they say it is plugged
+in the session ends. The target already set in Octopus stays as it is.
 
 ## Logo
 
