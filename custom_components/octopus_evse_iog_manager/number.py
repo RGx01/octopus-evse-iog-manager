@@ -3,11 +3,13 @@ Number platform for Octopus EVSE IOG Manager.
 
 Per vehicle:
   number.iog_desired_soc_<name>  — desired charge target %
+  number.iog_<name>_calendar_soc_<day> — the same for one day of the week, used
+                                   when Desired SoC Mode is "calendar"
   number.iog_manual_soc_<name>   — "EV SoC at Plug in"; used only when the
                                    vehicle has no SoC sensor (unavailable if it
                                    does, since the sensor always wins)
 
-Both persist across restarts via RestoreEntity and are grouped under the
+All persist across restarts via RestoreEntity and are grouped under the
 vehicle's device.
 """
 from __future__ import annotations
@@ -16,11 +18,12 @@ import logging
 
 from homeassistant.components.number import NumberEntity, NumberMode
 from homeassistant.config_entries import ConfigEntry
-from homeassistant.const import PERCENTAGE
+from homeassistant.const import PERCENTAGE, EntityCategory
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.restore_state import RestoreEntity
 
+from .calculations import WEEKDAYS
 from .const import (
     CONF_VEHICLE_NAME,
     CONF_VEHICLE_SOC_SENSOR,
@@ -53,6 +56,9 @@ async def async_setup_entry(
             hass, "number", f"{entry.entry_id}_manual_soc_{slug}", not has_soc_sensor
         )
         entities.append(IOGDesiredSocNumber(coordinator, name, entry.entry_id))
+        entities.extend(
+            IOGCalendarSocNumber(coordinator, name, entry.entry_id, day) for day in WEEKDAYS
+        )
         entities.append(
             IOGManualSocNumber(coordinator, name, entry.entry_id, has_soc_sensor)
         )
@@ -109,6 +115,23 @@ class IOGDesiredSocNumber(_IOGNumberBase):
 
     def _push_to_coordinator(self, value: float) -> None:
         self._coordinator.set_desired_soc(self._vehicle_name, value)
+
+
+class IOGCalendarSocNumber(_IOGNumberBase):
+    """The desired SoC for one day of the week, repeated every week."""
+
+    _attr_icon = "mdi:calendar-week"
+    _attr_entity_category = EntityCategory.CONFIG
+    _attr_native_min_value = 10
+
+    def __init__(self, coordinator, vehicle_name, entry_id, day: str):
+        super().__init__(coordinator, vehicle_name, entry_id, DEFAULT_DESIRED_SOC_PERCENT)
+        self._day = day
+        self._attr_unique_id = f"{entry_id}_calendar_soc_{day}_{vehicle_slug(vehicle_name)}"
+        self._attr_name = f"Calendar SoC {day.capitalize()}"
+
+    def _push_to_coordinator(self, value: float) -> None:
+        self._coordinator.set_calendar_soc(self._vehicle_name, self._day, value)
 
 
 class IOGManualSocNumber(_IOGNumberBase):

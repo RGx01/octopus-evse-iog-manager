@@ -19,6 +19,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   sensors, and turns itself off when the car is unplugged, leaves, or another vehicle
   is plugged in.
 
+- **A 7-day desired SoC calendar.** Each vehicle's new **Desired SoC Mode** chooses between
+  the one flat Desired SoC, as before, and a Calendar SoC for each day of the week, all
+  100% to start with. The day used is the one the car will be ready on, from Octopus's
+  ready-by time, not the one it is plugged in on.
+- The README warns that after smart charge is switched off with the car plugged in, the
+  car must be disconnected for at least a minute.
+
 ### Fixed
 - **A failed write is now retried.** The session was marked `target_set` before the
   write, so if Octopus refused it the target was never set and the car looked done.

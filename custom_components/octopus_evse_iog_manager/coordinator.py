@@ -14,6 +14,11 @@ TARGET_SET rather than re-running the write for a car that is already sorted.
 The state machine does not run until the number and switch entities have
 restored the user's values: before that the coordinator only holds defaults.
 
+Desired SoC:
+  One flat value, or the calendar's for the day the charge is for: the day of
+  Octopus's next ready-by time, not the day the car is plugged in. Like the rest,
+  read when the target is written, so once per session.
+
 Manual SoC bypass:
   When a vehicle's SoC is provided manually (no sensor configured), pressing
   recalculate skips the stabilisation delay and writes immediately.
@@ -44,7 +49,7 @@ Manual Plugged In:
 from __future__ import annotations
 
 import logging
-from datetime import datetime, timedelta
+from datetime import datetime, time, timedelta
 from typing import Any
 
 from homeassistant.components.number import DOMAIN as NUMBER_DOMAIN
@@ -61,6 +66,8 @@ from .calculations import (
     calculate_charging_time,
     calculate_iog_target_percent,
     calculate_required_energy,
+    next_ready_day,
+    parse_ready_by,
     resolve_at_home,
     resolve_plug_state,
     resolve_plugged_in_here,
@@ -91,9 +98,13 @@ from .const import (
     DEFAULT_RATE_LIMIT_SOC_PERCENT,
     DEFAULT_REGISTERED_BATTERY_KWH,
     DOMAIN,
+    IOG_READY_BY_ENTITY_PREFIX,
+    IOG_READY_BY_ENTITY_SUFFIX,
     IOG_TARGET_ENTITY_PREFIX,
     IOG_TARGET_ENTITY_SUFFIX,
     IOG_TARGET_SOC_ENTITY,
+    MODE_CALENDAR,
+    MODE_FLAT,
     SCAN_INTERVAL_SECONDS,
     SIGNAL_MANUAL_PLUG_UPDATED,
     STATE_IDLE,
@@ -157,6 +168,8 @@ class OctopusIOGCoordinator(DataUpdateCoordinator):
 
         # User-settable values, seeded with defaults then overwritten by entities
         self._desired_soc: dict[str, float] = {n: DEFAULT_DESIRED_SOC_PERCENT for n in names}
+        self._desired_soc_mode: dict[str, str] = {n: MODE_FLAT for n in names}
+        self._calendar_soc: dict[str, dict[str, float]] = {n: {} for n in names}
         self._manual_soc: dict[str, float] = {n: DEFAULT_MANUAL_SOC_PERCENT for n in names}
         self._manual_plugged_in: dict[str, bool] = {n: False for n in names}
 
@@ -269,6 +282,14 @@ class OctopusIOGCoordinator(DataUpdateCoordinator):
     def set_desired_soc(self, vehicle_name: str, value: float) -> None:
         self._desired_soc[vehicle_name] = value
         _LOGGER.debug("Desired SoC for '%s' set to %.0f%%", vehicle_name, value)
+
+    def set_desired_soc_mode(self, vehicle_name: str, mode: str) -> None:
+        self._desired_soc_mode[vehicle_name] = mode
+        _LOGGER.debug("Desired SoC mode for '%s' set to %s", vehicle_name, mode)
+
+    def set_calendar_soc(self, vehicle_name: str, day: str, value: float) -> None:
+        self._calendar_soc.setdefault(vehicle_name, {})[day] = value
+        _LOGGER.debug("Calendar SoC for '%s' on %s set to %.0f%%", vehicle_name, day, value)
 
     def get_manual_soc(self, vehicle_name: str) -> float:
         return self._manual_soc.get(vehicle_name, DEFAULT_MANUAL_SOC_PERCENT)
@@ -390,6 +411,26 @@ class OctopusIOGCoordinator(DataUpdateCoordinator):
         if not vcfg:
             return True
         return not vcfg.get(CONF_VEHICLE_SOC_SENSOR)
+
+    def _ready_by(self) -> time | None:
+        """Octopus's ready-by time, or None if it isn't known."""
+        target = self._resolve_iog_target_entity()
+        if target is None:
+            return None
+        device = target.removeprefix(IOG_TARGET_ENTITY_PREFIX).removesuffix(
+            IOG_TARGET_ENTITY_SUFFIX
+        )
+        return parse_ready_by(
+            self._get_state(f"{IOG_READY_BY_ENTITY_PREFIX}{device}{IOG_READY_BY_ENTITY_SUFFIX}")
+        )
+
+    def _resolve_desired_soc(self, vehicle_name: str) -> tuple[float, str]:
+        """Return (desired SoC, source), where source is 'flat' or a weekday."""
+        if self._desired_soc_mode.get(vehicle_name) == MODE_CALENDAR:
+            day = next_ready_day(dt_util.now(), self._ready_by())
+            days = self._calendar_soc.get(vehicle_name, {})
+            return days.get(day, DEFAULT_DESIRED_SOC_PERCENT), day
+        return self._desired_soc.get(vehicle_name, DEFAULT_DESIRED_SOC_PERCENT), MODE_FLAT
 
     def _resolve_soc(self, vehicle_name: str) -> tuple[float | None, str]:
         """
@@ -542,6 +583,7 @@ class OctopusIOGCoordinator(DataUpdateCoordinator):
         for vcfg in self._config.get(CONF_VEHICLES, []):
             name = vcfg.get(CONF_VEHICLE_NAME, "EV")
             current_soc, soc_source = self._resolve_soc(name)
+            desired_soc, desired_soc_source = self._resolve_desired_soc(name)
             plugged_in = self._resolve_plugged_in(name)
             location = self._resolve_location(vcfg)
             at_home = {"home": True, "away": False}.get(location)
@@ -584,7 +626,8 @@ class OctopusIOGCoordinator(DataUpdateCoordinator):
                 "current_soc": current_soc,
                 "soc_source": soc_source,
                 "plugged_in": plugged_in,
-                "desired_soc": self._desired_soc.get(name, DEFAULT_DESIRED_SOC_PERCENT),
+                "desired_soc": desired_soc,
+                "desired_soc_source": desired_soc_source,
                 "charging_loss": charging_loss,
                 "rate_limit_soc": rate_limit_soc,
                 "rate_limit_power": rate_limit_power,
@@ -653,8 +696,9 @@ class OctopusIOGCoordinator(DataUpdateCoordinator):
                         )
                     else:
                         _LOGGER.info(
-                            "'%s' ready (SoC=%.0f%% via %s, desired=%.0f%%) — writing target",
+                            "'%s' ready (SoC=%.0f%% via %s, desired=%.0f%% from %s) — writing target",
                             name, v["current_soc"], v["soc_source"], v["desired_soc"],
+                            v["desired_soc_source"],
                         )
                         vehicle_to_action = v
 

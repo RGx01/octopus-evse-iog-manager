@@ -14,7 +14,7 @@ from .entity import vehicle_slug
 
 _LOGGER = logging.getLogger(__name__)
 
-PLATFORMS = ["sensor", "number", "button", "switch"]
+PLATFORMS = ["sensor", "number", "select", "button", "switch"]
 
 
 def _cleanup_orphaned_devices(hass: HomeAssistant, entry: ConfigEntry) -> None:
@@ -54,7 +54,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
 
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
 
-    # The number and switch entities have now restored the user's saved values,
+    # The number, select and switch entities have now restored the user's saved values,
     # so the state machine may run. Until here it would act on the defaults.
     coordinator.async_entities_restored()
 

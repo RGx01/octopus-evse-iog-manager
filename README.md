@@ -23,6 +23,12 @@ iog_target% = kwh_needed / registered_battery_kWh × 100
 
 It also estimates the gross grid energy (including charging losses) and the total charging time, so you can see how much will be drawn and how long it will take — separate from what ends up in the battery.
 
+> [!WARNING]
+> **If smart charge is switched off while the car stays plugged in, the charger has to be
+> reset by hand.** Disconnect the car, **wait at least 1 minute**, then reconnect it.
+> Otherwise charging doesn't behave as it should. This applies however smart charge was
+> switched off: in the Octopus app, or from Home Assistant.
+
 ## Key features
 
 - **Per-vehicle management** — each EV is its own device with its own entities and its own settings.
@@ -32,6 +38,7 @@ It also estimates the gross grid energy (including charging losses) and the tota
 - **One-at-a-time enforcement** — only one vehicle can be plugged in; manual switches behave like radio buttons, sensor conflicts resolve to most-recently-plugged. With a single vehicle configured there is nothing to disambiguate, so it is treated as always plugged in and the manual switch is hidden.
 - **Estimated charging time** — per-vehicle two-phase estimate that accounts for the vehicle's charge rate, its end-of-charge taper, and charging losses.
 - **Stabilisation delay** — waits (configurable) after plug-in before reading SoC, for slow car integrations.
+- **Flat or 7-day desired SoC** — one desired SoC for every charge, or a different one for each day of the week.
 - **Set once per session** — writes the target once, then leaves it alone until unplugged or you press recalculate.
 - **Dry run mode** — calculate and display everything without writing to Octopus, to validate first.
 - **Would-be target sensor** — always shows what *would* be written, updated live for sensor-SoC vehicles.
@@ -120,7 +127,9 @@ If you enable or disable one of them yourself, that choice is respected.
 
 | Entity | Purpose |
 |---|---|
-| `number.…_desired_soc` | Target charge level you want |
+| `number.…_desired_soc` | Target charge level you want, when the mode is **Flat** |
+| `select.…_desired_soc_mode` | **Flat**, or **7-day calendar**. See [The 7-day calendar](#the-7-day-calendar) |
+| `number.…_calendar_soc_monday` … `_sunday` | Target charge level for each day, when the mode is **7-day calendar** |
 | `number.…_manual_soc` | **EV SoC at Plug in** — the SoC to use for vehicles with no SoC sensor (disabled if a sensor is configured) |
 | `switch.…_manual_plugged_in` | Says the vehicle is plugged in at home, whatever its sensors say (disabled for a lone vehicle with no plug sensor). See [The Manual Plugged In switch](#the-manual-plugged-in-switch) |
 | `button.…_recalculate` | Recalculate and (if applicable) write the target |
@@ -192,6 +201,44 @@ to report after a drive, raise the stabilisation delay, or press **Recalculate**
 The would-be target, energy and charging-time sensors update regardless of all
 this, so you can always see what it *would* do — pressing Recalculate updates
 them even with nothing plugged in.
+
+## The 7-day calendar
+
+Each vehicle has a **Desired SoC Mode**:
+
+- **Flat** (the default) uses **Desired SoC** for every charge.
+- **7-day calendar** uses the **Calendar SoC** of one day, Monday to Sunday. The week
+  repeats until you change it, and every day starts at 100%.
+
+**The day is the one the charge is for, not the one you plug in on.** It is the day of
+Octopus's next ready-by time. Plugged in on Monday evening to be ready at 06:00, the car
+charges to Tuesday's SoC; so does one plugged in at 02:00 on Tuesday. If the ready-by time
+can't be read, a charge started before noon is for that day and a later one for the next.
+
+If the car already has more than the day's SoC, the least Octopus accepts is written (5%).
+
+As with the flat value, the target is written once per session. A car left plugged in for
+several days keeps the target for the first, and changing the calendar doesn't alter one
+already written. Press **Recalculate** for either. The **Would-be Charge Target** sensor
+shows which day is in use, in its `desired_soc_source` attribute.
+
+The device page lists the days alphabetically. To have them in order, add this card to a
+dashboard, with your vehicle's name in place of `my_ev`:
+
+```yaml
+type: entities
+title: Desired SoC
+entities:
+  - select.iog_my_ev_desired_soc_mode
+  - number.iog_my_ev_desired_soc
+  - number.iog_my_ev_calendar_soc_monday
+  - number.iog_my_ev_calendar_soc_tuesday
+  - number.iog_my_ev_calendar_soc_wednesday
+  - number.iog_my_ev_calendar_soc_thursday
+  - number.iog_my_ev_calendar_soc_friday
+  - number.iog_my_ev_calendar_soc_saturday
+  - number.iog_my_ev_calendar_soc_sunday
+```
 
 ## The Manual Plugged In switch
 

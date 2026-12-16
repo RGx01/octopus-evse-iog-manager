@@ -4,6 +4,10 @@ Unit tests for octopus_evse_iog_manager calculations.
 These are pure unit tests — no Home Assistant install required. See conftest.py
 for why the module is loaded by path rather than imported as a package.
 """
+from datetime import datetime
+
+import pytest
+
 from conftest import calculations
 
 calculate_charging_time = calculations.calculate_charging_time
@@ -192,3 +196,24 @@ class TestWriteRetryDelay:
 
     def test_a_long_outage_stays_at_the_cap(self):
         assert calculations.write_retry_delay_seconds(100_000) == 1800
+
+
+class TestNextReadyDay:
+    """5 January 2026 is a Monday."""
+
+    @pytest.mark.parametrize(
+        ("now", "ready_by", "day"),
+        [
+            ("2026-01-05T18:00", "06:00", "tuesday"),
+            ("2026-01-06T02:00", "06:00", "tuesday"),
+            ("2026-01-06T05:59", "06:00", "tuesday"),
+            ("2026-01-06T06:00", "06:00", "wednesday"),
+            ("2026-01-06T09:00", "11:00:00", "tuesday"),
+            ("2026-01-04T22:00", "06:00", "monday"),
+            ("2026-01-06T09:00", "unavailable", "tuesday"),
+            ("2026-01-06T18:00", None, "wednesday"),
+        ],
+    )
+    def test_day(self, now, ready_by, day):
+        ready = calculations.parse_ready_by(ready_by)
+        assert calculations.next_ready_day(datetime.fromisoformat(now), ready) == day

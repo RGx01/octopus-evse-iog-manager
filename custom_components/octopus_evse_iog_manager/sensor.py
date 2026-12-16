@@ -298,6 +298,7 @@ class IOGWouldBeTargetSensor(IOGVehicleBaseSensor):
             "soc_source": v.get("soc_source"),
             "current_soc_percent": v.get("current_soc"),
             "desired_soc_percent": v.get("desired_soc"),
+            "desired_soc_source": v.get("desired_soc_source"),
             "registered_battery_kwh": (self.coordinator.data or {}).get("registered_battery_kwh"),
             "note": "What would be written to Octopus. Actual write only happens when plugged in and dry run is off.",
         }

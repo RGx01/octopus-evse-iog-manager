@@ -24,6 +24,7 @@ _COMPONENT = (
 )
 _PACKAGE = "iog_under_test"
 TARGET = "number.octopus_energy_00000000_intelligent_charge_target"
+READY_BY = "select.octopus_energy_00000000_intelligent_target_time"
 
 
 class _Clock:
@@ -63,6 +64,7 @@ def _stub_modules() -> dict[str, types.ModuleType]:
     dt = module(
         "homeassistant.util.dt",
         utcnow=lambda: _Clock.now,
+        now=lambda: _Clock.now,
         parse_datetime=datetime.fromisoformat,
     )
     package = module(_PACKAGE)
@@ -586,3 +588,50 @@ class TestLatestPlugInWins:
         rig.wait(minutes=1)
         rig.wait(minutes=11)
         assert hass.writes == [50, 30]
+
+
+class TestCalendar:
+    """The clock starts at 18:00 on Thursday 1 January 2026."""
+
+    @pytest.fixture
+    def rig(self, plugged_in, hass):
+        hass.set(READY_BY, "06:00")
+        for day, soc in (("thursday", 50), ("friday", 70), ("saturday", 90)):
+            plugged_in.c.set_calendar_soc("A", day, soc)
+        plugged_in.c.set_desired_soc_mode("A", "calendar")
+        return plugged_in
+
+    def test_evening_plug_in_uses_tomorrow(self, rig, hass):
+        data = rig.wait(minutes=11)
+        assert hass.writes == [30]
+        assert data["vehicle_summaries"][0]["desired_soc_source"] == "friday"
+
+    def test_flat_ignores_the_calendar(self, rig, hass):
+        rig.c.set_desired_soc_mode("A", "flat")
+        rig.wait(minutes=11)
+        assert hass.writes == [40]
+
+    def test_a_day_not_set_is_100(self, rig, hass):
+        hass.set("binary_sensor.A", "off")
+        rig.wait(days=2)
+        hass.set("binary_sensor.A", "on")
+        rig.poll()
+        data = rig.wait(minutes=11)
+        assert data["vehicle_summaries"][0]["desired_soc_source"] == "sunday"
+        assert hass.writes == [60]
+
+    def test_soc_above_the_day_writes_the_minimum(self, rig, hass):
+        hass.set("sensor.A", "85")
+        rig.wait(minutes=11)
+        assert hass.writes == [5]
+
+    def test_the_next_day_does_not_rewrite_the_target(self, rig, hass):
+        """Once per session, however many days the car stays plugged in."""
+        rig.wait(minutes=11)
+        rig.wait(days=1)
+        assert hass.writes == [30]
+
+    def test_unknown_ready_by_time(self, rig, hass):
+        hass.set(READY_BY, "unavailable")
+        rig.wait(minutes=11)
+        assert hass.writes == [30]

@@ -5,6 +5,8 @@ All functions are pure — no HA dependencies — making them straightforward to
 """
 from __future__ import annotations
 
+from datetime import datetime, time, timedelta
+
 
 PLUG_TRUTHY = frozenset(
     {"on", "true", "yes", "1", "home", "connected", "charging", "plugged_in"}
@@ -16,6 +18,13 @@ PLUG_FALSY = frozenset(
 
 LOCATION_HOME = frozenset({"home", "on", "true"})
 LOCATION_UNKNOWN = frozenset({"", "unknown", "unavailable", "none"})
+
+# In the order of datetime.weekday()
+WEEKDAYS = ("monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday")
+
+# Used when Octopus's own ready-by time isn't known. Octopus's are all in the
+# morning, so after noon the next one is tomorrow's whatever it is.
+DEFAULT_READY_BY = time(12, 0)
 
 # The lowest charge target Octopus accepts (it was 10% until August 2026).
 MIN_IOG_TARGET_PERCENT = 5
@@ -51,6 +60,25 @@ def resolve_plug_state(state: str | None) -> bool | None:
     if s in PLUG_FALSY:
         return False
     return None
+
+
+def parse_ready_by(state: str | None) -> time | None:
+    """The time of day in a ready-by entity's state, or None if there isn't one."""
+    try:
+        return time.fromisoformat(state or "")
+    except ValueError:
+        return None
+
+
+def next_ready_day(now: datetime, ready_by: time | None) -> str:
+    """
+    The weekday a charge starting now is for: that of the next ready-by time.
+
+    A car plugged in on Monday evening to be ready at 06:00 is charging for
+    Tuesday. `now` must be in local time.
+    """
+    tomorrow = now.time() >= (ready_by or DEFAULT_READY_BY)
+    return WEEKDAYS[(now.date() + timedelta(days=tomorrow)).weekday()]
 
 
 def resolve_at_home(state: str | None) -> bool | None:
