@@ -216,4 +216,5 @@ class TestNextReadyDay:
     )
     def test_day(self, now, ready_by, day):
         ready = calculations.parse_ready_by(ready_by)
-        assert calculations.next_ready_day(datetime.fromisoformat(now), ready) == day
+        date = calculations.next_ready_day(datetime.fromisoformat(now), ready)
+        assert calculations.WEEKDAYS[date.weekday()] == day

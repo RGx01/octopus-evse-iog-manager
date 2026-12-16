@@ -625,13 +625,114 @@ class TestCalendar:
         rig.wait(minutes=11)
         assert hass.writes == [5]
 
-    def test_the_next_day_does_not_rewrite_the_target(self, rig, hass):
-        """Once per session, however many days the car stays plugged in."""
-        rig.wait(minutes=11)
-        rig.wait(days=1)
-        assert hass.writes == [30]
-
     def test_unknown_ready_by_time(self, rig, hass):
         hass.set(READY_BY, "unavailable")
         rig.wait(minutes=11)
         assert hass.writes == [30]
+
+
+class TestCarLeftPluggedIn:
+    """
+    Calendar on, car never unplugged, at 40% on Thursday evening.
+
+    Ready by 06:00: Friday 70%, Saturday 90%, every other day 100%.
+    """
+
+    @pytest.fixture
+    def rig(self, plugged_in, hass):
+        hass.set(READY_BY, "06:00")
+        plugged_in.c.set_calendar_soc("A", "friday", 70)
+        plugged_in.c.set_calendar_soc("A", "saturday", 90)
+        plugged_in.c.set_use_calendar("A", True)
+        plugged_in.wait(minutes=15)
+        assert hass.writes == [30]
+        return plugged_in
+
+    def at(self, rig, when):
+        _Clock.now = datetime.fromisoformat(when).replace(tzinfo=timezone.utc)
+        return rig.poll()
+
+    def test_next_day_is_set_once_after_the_ready_by_time(self, rig, hass):
+        hass.set("sensor.A", "70")
+        self.at(rig, "2026-01-02T05:59")
+        assert rig.state() == "target_set"
+        self.at(rig, "2026-01-02T06:00")
+        assert rig.state() == "waiting"
+        assert hass.writes == [30]
+        data = self.at(rig, "2026-01-02T06:10")
+        assert hass.writes == [30, 20]
+        assert data["vehicle_summaries"][0]["desired_soc_source"] == "saturday"
+        self.at(rig, "2026-01-02T23:00")
+        self.at(rig, "2026-01-03T05:59")
+        assert hass.writes == [30, 20]
+
+    def test_never_during_the_charge(self, rig, hass):
+        for hour, soc in enumerate((45, 50, 60, 69)):
+            hass.set("sensor.A", str(soc))
+            self.at(rig, f"2026-01-02T0{hour}:30")
+        assert hass.writes == [30]
+
+    def test_a_sleeping_car_is_left_until_it_reports(self, rig, hass):
+        self.at(rig, "2026-01-02T06:00")
+        self.at(rig, "2026-01-02T08:00")
+        assert hass.writes == [30]
+        hass.set("sensor.A", "70")
+        self.at(rig, "2026-01-02T09:00")
+        self.at(rig, "2026-01-02T09:10")
+        assert hass.writes == [30, 20]
+
+    def test_an_unchanged_soc_is_right_if_no_charge_was_needed(self, rig, hass):
+        """At 95%: above Saturday's 90%, then below Sunday's 100%."""
+        hass.set("sensor.A", "95")
+        self.at(rig, "2026-01-02T06:00")
+        self.at(rig, "2026-01-02T06:10")
+        assert hass.writes == [30, 5]
+        self.at(rig, "2026-01-03T06:00")
+        self.at(rig, "2026-01-03T06:10")
+        assert hass.writes == [30, 5, 5]
+
+    def test_a_later_ready_by_time_moves_the_end_of_the_day(self, rig, hass):
+        """Set after the target was: the charge must not be cut into at 06:00."""
+        hass.set("sensor.A", "60")
+        hass.set(READY_BY, "09:00")
+        self.at(rig, "2026-01-02T06:30")
+        self.at(rig, "2026-01-02T08:59")
+        assert (hass.writes, rig.state()) == ([30], "target_set")
+        self.at(rig, "2026-01-02T09:00")
+        assert rig.state() == "waiting"
+
+    def test_across_a_restart(self, rig, hass, coordinator_cls):
+        hass.set("sensor.A", "70")
+        _Clock.now = datetime(2026, 1, 2, 6, 5, tzinfo=timezone.utc)
+        again = Rig(coordinator_cls, hass, [sensor_car()]).start()
+        assert hass.writes == [30]
+        again.c.set_use_calendar("A", True)
+        again.c.set_calendar_soc("A", "saturday", 90)
+        self.at(again, "2026-01-02T06:06")
+        self.at(again, "2026-01-02T06:16")
+        assert hass.writes == [30, 20]
+
+    def test_flat_mode_never_updates(self, rig, hass):
+        rig.c.set_use_calendar("A", False)
+        hass.set("sensor.A", "70")
+        self.at(rig, "2026-01-02T06:00")
+        self.at(rig, "2026-01-05T12:00")
+        assert (hass.writes, rig.state()) == ([30], "target_set")
+
+    def test_a_car_without_a_soc_sensor_never_updates(self, coordinator_cls, hass):
+        rig = Rig(coordinator_cls, hass, [manual_car()], manual={"A": 40}).start()
+        rig.c.set_use_calendar("A", True)
+        rig.wait(minutes=11)
+        rig.wait(days=3)
+        rig.wait(minutes=11)
+        assert hass.writes == [60]
+
+    def test_upgrade_with_a_target_already_set(self, rig, hass):
+        """A session saved by an earlier version says nothing of its day."""
+        del rig.c._vehicle_states["A"]["ready_day"], rig.c._vehicle_states["A"]["written_soc"]
+        hass.set("sensor.A", "50")
+        self.at(rig, "2026-01-01T22:00")
+        assert (hass.writes, rig.state()) == ([30], "target_set")
+        hass.set("sensor.A", "70")
+        self.at(rig, "2026-01-02T06:00")
+        assert rig.state() == "waiting"

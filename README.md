@@ -39,7 +39,7 @@ It also estimates the gross grid energy (including charging losses) and the tota
 - **Estimated charging time** — per-vehicle two-phase estimate that accounts for the vehicle's charge rate, its end-of-charge taper, and charging losses.
 - **Stabilisation delay** — waits (configurable) after plug-in before reading SoC, for slow car integrations.
 - **Flat or 7-day desired SoC** — one desired SoC for every charge, or a different one for each day of the week.
-- **Set once per session** — writes the target once, then leaves it alone until unplugged or you press recalculate.
+- **Set once per session** — writes the target once, then leaves it alone until unplugged or you press recalculate. With the 7-day calendar, a car left plugged in gets one each day.
 - **Dry run mode** — calculate and display everything without writing to Octopus, to validate first.
 - **Would-be target sensor** — always shows what *would* be written, updated live for sensor-SoC vehicles.
 
@@ -174,7 +174,9 @@ is logged. Octopus's "An internal error occurred" (`KT-CT-4374`) is one such fai
 The lowest target Octopus accepts is 5%, so that is what is written for a vehicle
 already at its desired SoC.
 
-Once set, the target is left alone for the rest of that charging session.
+Once set, the target is left alone for the rest of that charging session. The exception is
+a car left plugged in with the [7-day calendar](#a-car-left-plugged-in) on, which is given a
+new target each day.
 
 Session state is **persisted**, so restarts, upgrades and config reloads restore
 the session rather than re-writing the target for a car that is already sorted.
@@ -217,10 +219,47 @@ can't be read, a charge started before noon is for that day and a later one for 
 
 If the car already has more than the day's SoC, the least Octopus accepts is written (5%).
 
-As with the flat value, the target is written once per session. A car left plugged in for
-several days keeps the target for the first, and changing the calendar doesn't alter one
-already written. Press **Recalculate** for either. The **Would-be Charge Target** sensor
-shows which day is in use, in its `desired_soc_source` attribute.
+The **Would-be Charge Target** sensor shows which day is in use, in its
+`desired_soc_source` attribute.
+
+### A car left plugged in
+
+With the calendar on, a car still plugged in when the ready-by time passes is given the next
+day's target, once, after the stabilisation delay. Nothing is rewritten during a charge, and
+changing the calendar doesn't alter a target already written: press **Recalculate** for that.
+
+The next day's target needs an up-to-date SoC, or it would ask for the same charge again:
+
+- **With a SoC sensor**, it waits until the reading has changed since the last target was
+  worked out. A car asleep, still showing the SoC from before its charge, is left alone
+  until it reports.
+- **Without a SoC sensor**, there is no daily target, as **EV SoC at Plug in** is out of
+  date after the first charge. Enter the new SoC and press **Recalculate**.
+
+With the calendar off, the target is written once when the car is plugged in, as before.
+
+### A different ready-by time for some days
+
+The ready-by time is Octopus's, and is set through the Octopus Energy integration. This
+automation makes it 09:00 at weekends and 06:00 on weekdays, setting it at noon the day
+before. Use your own entity in place of the one shown. Not every charger has one: Ohme
+doesn't.
+
+```yaml
+alias: Ready-by time for tomorrow
+triggers:
+  - trigger: time
+    at: "12:00:00"
+actions:
+  - action: select.select_option
+    target:
+      entity_id: select.octopus_energy_YOUR_DEVICE_intelligent_target_time
+    data:
+      option: "{{ '09:00' if now().isoweekday() in (5, 6) else '06:00' }}"
+```
+
+The calendar follows it. Octopus holds one time for each day of the week, and the Octopus
+Energy integration sets all seven to the same.
 
 ## The Manual Plugged In switch
 

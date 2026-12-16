@@ -7,6 +7,7 @@ State machine per vehicle:
   WAITING    → write failed → WAITING (retried with exponential back-off)
   TARGET_SET → unplugged → IDLE
   TARGET_SET → recalculate button → WAITING (re-triggers flow)
+  TARGET_SET → ready-by time passes, calendar on → WAITING (the next day's target)
 
 The session state is persisted, so a restart, upgrade or config reload restores
 TARGET_SET rather than re-running the write for a car that is already sorted.
@@ -16,8 +17,10 @@ restored the user's values: before that the coordinator only holds defaults.
 
 Desired SoC:
   One flat value, or the calendar's for the day the charge is for: the day of
-  Octopus's next ready-by time, not the day the car is plugged in. Like the rest,
-  read when the target is written, so once per session.
+  Octopus's next ready-by time, not the day the car is plugged in. Read when the
+  target is written: once per session, or with the calendar once per day, as a car
+  left plugged in is given the next day's after each ready-by time. That needs a
+  SoC sensor, and one that has changed since the last charge was asked for.
 
 Manual SoC bypass:
   When a vehicle's SoC is provided manually (no sensor configured), pressing
@@ -49,7 +52,7 @@ Manual Plugged In:
 from __future__ import annotations
 
 import logging
-from datetime import datetime, time, timedelta
+from datetime import date, datetime, time, timedelta
 from typing import Any
 
 from homeassistant.components.number import DOMAIN as NUMBER_DOMAIN
@@ -63,9 +66,11 @@ from homeassistant.helpers.storage import Store
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 
 from .calculations import (
+    WEEKDAYS,
     calculate_charging_time,
     calculate_iog_target_percent,
     calculate_required_energy,
+    new_day_is_due,
     next_ready_day,
     parse_ready_by,
     resolve_at_home,
@@ -148,7 +153,9 @@ class OctopusIOGCoordinator(DataUpdateCoordinator):
         # State machine — keyed by vehicle name. While a write is being retried
         # the entry also holds "write_failures" and "retry_at"; both go when the
         # entry is replaced by an unplug or a recalculate. Neither is persisted,
-        # so a restart tries again straight away.
+        # so a restart tries again straight away. Once the target is written it
+        # holds "ready_day", the date that charge is for, and "written_soc", the
+        # SoC it was worked out from (None if no charge was needed).
         self._vehicle_states: dict[str, dict] = {}
 
         # Tracks when each vehicle was first seen plugged in, for
@@ -221,6 +228,9 @@ class OctopusIOGCoordinator(DataUpdateCoordinator):
                 "state": vs.get("state", STATE_IDLE),
                 "plug_detected_at": detected,
             }
+            if vs.get("ready_day"):
+                self._vehicle_states[name]["ready_day"] = date.fromisoformat(vs["ready_day"])
+                self._vehicle_states[name]["written_soc"] = vs.get("written_soc")
             if vs.get("last_soc") is not None:
                 self._last_soc[name] = vs["last_soc"]
             self._switch_agreed[name] = set(vs.get("switch_agreed") or ())
@@ -249,11 +259,14 @@ class OctopusIOGCoordinator(DataUpdateCoordinator):
         for name, vs in self._vehicle_states.items():
             detected = vs.get("plug_detected_at")
             seen = self._plug_seen_at.get(name)
+            ready_day = vs.get("ready_day")
             vehicles[name] = {
                 "state": vs.get("state", STATE_IDLE),
                 "plug_detected_at": detected.isoformat() if detected else None,
                 "plug_seen_at": seen.isoformat() if seen else None,
                 "last_soc": self._last_soc.get(name),
+                "ready_day": ready_day.isoformat() if ready_day else None,
+                "written_soc": vs.get("written_soc"),
                 "switch_agreed": sorted(self._switch_agreed.get(name, ())),
             }
         return {"vehicles": vehicles}
@@ -422,10 +435,24 @@ class OctopusIOGCoordinator(DataUpdateCoordinator):
             self._get_state(f"{IOG_READY_BY_ENTITY_PREFIX}{device}{IOG_READY_BY_ENTITY_SUFFIX}")
         )
 
+    def _next_ready_day(self) -> date:
+        return next_ready_day(dt_util.now(), self._ready_by())
+
+    def _new_day_is_due(self, v: dict, vs: dict) -> bool:
+        """Whether a vehicle whose target is set should be given the next day's."""
+        if not self._use_calendar.get(v["name"]) or v["soc_source"] == "manual":
+            return False
+        next_day = self._next_ready_day()
+        if "ready_day" not in vs:
+            # Set by a version that didn't record it: count from here
+            vs["ready_day"], vs["written_soc"] = next_day, v["current_soc"]
+            self._schedule_session_save()
+        return new_day_is_due(vs["ready_day"], next_day, vs["written_soc"], v["current_soc"])
+
     def _resolve_desired_soc(self, vehicle_name: str) -> tuple[float, str]:
         """Return (desired SoC, source), where source is 'flat' or a weekday."""
         if self._use_calendar.get(vehicle_name):
-            day = next_ready_day(dt_util.now(), self._ready_by())
+            day = WEEKDAYS[self._next_ready_day().weekday()]
             days = self._calendar_soc.get(vehicle_name, {})
             return days.get(day, DEFAULT_DESIRED_SOC_PERCENT), day
         return self._desired_soc.get(vehicle_name, DEFAULT_DESIRED_SOC_PERCENT), "flat"
@@ -700,6 +727,14 @@ class OctopusIOGCoordinator(DataUpdateCoordinator):
                         )
                         vehicle_to_action = v
 
+            elif current_state == STATE_TARGET_SET and self._new_day_is_due(v, vs):
+                _LOGGER.info(
+                    "'%s' is still plugged in after its ready-by time — entering WAITING "
+                    "to set the next day's target", name,
+                )
+                self._vehicle_states[name] = {"state": STATE_WAITING, "plug_detected_at": now}
+                self._schedule_session_save()
+
             elif current_state == STATE_TARGET_SET:
                 _LOGGER.debug("'%s' target already set — no action", name)
 
@@ -821,6 +856,9 @@ class OctopusIOGCoordinator(DataUpdateCoordinator):
             return False
 
         vs["state"] = STATE_TARGET_SET
+        vs["ready_day"] = self._next_ready_day()
+        needs_charge = vehicle["desired_soc"] > vehicle["current_soc"]
+        vs["written_soc"] = vehicle["current_soc"] if needs_charge else None
         vs.pop("write_failures", None)
         vs.pop("retry_at", None)
         self._schedule_session_save()

@@ -5,7 +5,7 @@ All functions are pure — no HA dependencies — making them straightforward to
 """
 from __future__ import annotations
 
-from datetime import datetime, time, timedelta
+from datetime import date, datetime, time, timedelta
 
 
 PLUG_TRUTHY = frozenset(
@@ -22,8 +22,8 @@ LOCATION_UNKNOWN = frozenset({"", "unknown", "unavailable", "none"})
 # In the order of datetime.weekday()
 WEEKDAYS = ("monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday")
 
-# Used when Octopus's own ready-by time isn't known. Octopus's are all in the
-# morning, so after noon the next one is tomorrow's whatever it is.
+# Used when Octopus's own ready-by time isn't known. The Octopus app offers only
+# the morning, so after noon the next one is tomorrow's whatever it is.
 DEFAULT_READY_BY = time(12, 0)
 
 # The lowest charge target Octopus accepts (it was 10% until August 2026).
@@ -70,15 +70,28 @@ def parse_ready_by(state: str | None) -> time | None:
         return None
 
 
-def next_ready_day(now: datetime, ready_by: time | None) -> str:
+def next_ready_day(now: datetime, ready_by: time | None) -> date:
     """
-    The weekday a charge starting now is for: that of the next ready-by time.
+    The day a charge starting now is for: that of the next ready-by time.
 
     A car plugged in on Monday evening to be ready at 06:00 is charging for
     Tuesday. `now` must be in local time.
     """
     tomorrow = now.time() >= (ready_by or DEFAULT_READY_BY)
-    return WEEKDAYS[(now.date() + timedelta(days=tomorrow)).weekday()]
+    return now.date() + timedelta(days=tomorrow)
+
+
+def new_day_is_due(
+    charged_for: date, next_day: date, written_soc: float | None, current_soc: float | None
+) -> bool:
+    """
+    True if a vehicle still plugged in should be given the next day's target.
+
+    `written_soc` is the SoC its last target was worked out from, or None if that
+    target asked for no charge. After one that did, a SoC that still reads the same
+    is out of date (the car is asleep), and would ask for the same charge again.
+    """
+    return next_day > charged_for and current_soc is not None and current_soc != written_soc
 
 
 def resolve_at_home(state: str | None) -> bool | None:

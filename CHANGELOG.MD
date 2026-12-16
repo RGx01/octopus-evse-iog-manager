@@ -22,7 +22,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **A 7-day desired SoC calendar.** Each vehicle has a new **Calendar SoC** switch. Off, the
   one flat Desired SoC is used, as before. On, there is one for each day of the week, all
   100% to start with. The day used is the one the car will be ready on, from Octopus's
-  ready-by time, not the one it is plugged in on.
+  ready-by time, not the one it is plugged in on. A car left plugged in is given the next
+  day's target after each ready-by time, if it has a SoC sensor that has changed since.
 - The README warns that after smart charge is switched off with the car plugged in, the
   car must be disconnected for at least a minute.
 
