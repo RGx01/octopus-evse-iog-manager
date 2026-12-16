@@ -36,7 +36,9 @@ SoC resolution:
 Plug resolution (tri-state):
   True / False from the plug sensor, or None when it is unavailable or
   unrecognised. None means "unknown" and holds the current state — it is never
-  treated as unplugged, so a sensor dropout can't reset a session.
+  treated as unplugged, so a sensor dropout can't reset a session. Nor can what
+  the car first says on its return: an unplug that follows a dropout counts only
+  once it has lasted for the stabilisation delay.
 
 Location (optional):
   A car must be at home as well as plugged in to start a session or be written
@@ -161,6 +163,10 @@ class OctopusIOGCoordinator(DataUpdateCoordinator):
         # Tracks when each vehicle was first seen plugged in, for
         # most-recent-wins conflict resolution across sensors
         self._plug_seen_at: dict[str, datetime] = {}
+
+        # Vehicles whose plug sensor dropped out during a session and hasn't since
+        # said "plugged in", with when it began saying "unplugged" (None: not yet)
+        self._plug_dropped_out: dict[str, datetime | None] = {}
 
         # The last SoC each vehicle's sensor gave, for when it goes unavailable
         self._last_soc: dict[str, float] = {}
@@ -353,6 +359,8 @@ class OctopusIOGCoordinator(DataUpdateCoordinator):
         """
         self._switch_agreed.pop(vehicle_name, None)
         if value:
+            # A new plug-in, so it wins over any other vehicle's earlier one
+            self._plug_seen_at.pop(vehicle_name, None)
             for other in self._manual_plugged_in:
                 self._manual_plugged_in[other] = (other == vehicle_name)
             _LOGGER.debug(
@@ -501,10 +509,39 @@ class OctopusIOGCoordinator(DataUpdateCoordinator):
         vcfg = self._vehicle_config(vehicle_name)
         plug_entity = vcfg.get(CONF_VEHICLE_PLUG_SENSOR) if vcfg else None
         if plug_entity:
-            return resolve_plug_state(self._get_state(plug_entity))
+            return self._doubt_unplug_after_dropout(
+                vehicle_name, resolve_plug_state(self._get_state(plug_entity))
+            )
         if len(self._config.get(CONF_VEHICLES, [])) <= 1:
             return True
         return False
+
+    def _doubt_unplug_after_dropout(
+        self, vehicle_name: str, plugged_in: bool | None
+    ) -> bool | None:
+        """
+        Return the plug state, but unknown for an unplug that follows a dropout
+        until it has lasted for the stabilisation delay.
+
+        A car coming back online may say "unplugged" before it says "plugged in".
+        Believing that would end the session and write its target again, part-way
+        through the charge.
+        """
+        in_session = (
+            vehicle_name in self._plug_seen_at
+            or self.get_session_state(vehicle_name) != STATE_IDLE
+        )
+        if in_session and plugged_in is None:
+            self._plug_dropped_out[vehicle_name] = None
+            return None
+        if in_session and plugged_in is False and vehicle_name in self._plug_dropped_out:
+            now = dt_util.utcnow()
+            since = self._plug_dropped_out[vehicle_name] or now
+            self._plug_dropped_out[vehicle_name] = since
+            if now - since < timedelta(minutes=self._stabilisation_delay_minutes()):
+                return None
+        self._plug_dropped_out.pop(vehicle_name, None)
+        return plugged_in
 
     def _turn_off_manual_switch(self, vehicle_name: str, why: str) -> None:
         _LOGGER.info("Turning off Manual Plugged In for '%s' — %s", vehicle_name, why)
@@ -570,7 +607,9 @@ class OctopusIOGCoordinator(DataUpdateCoordinator):
         Manual switches already self-enforce via set_manual_plugged_in (radio
         button). This handles the sensor case: if more than one vehicle reads
         as plugged in, keep only the most-recently-detected one and force the
-        rest to plugged_in=False for this tick.
+        rest to plugged_in=False for this tick. One whose sensor has dropped out
+        mid-session still counts, so another can replace it only by being plugged
+        in later.
 
         "Most recent" uses each vehicle's first-seen-plugged-in timestamp,
         tracked in self._plug_seen_at. Returns the name of the dropped
@@ -589,6 +628,13 @@ class OctopusIOGCoordinator(DataUpdateCoordinator):
                 self._plug_seen_at[name] = now
                 self._schedule_session_save()
 
+        currently_plugged += [
+            v["name"] for v in vehicles
+            if v["plugged_in"] is None
+            and v["name"] in self._plug_seen_at
+            and self.get_session_state(v["name"]) != STATE_IDLE
+        ]
+
         if len(currently_plugged) <= 1:
             return None
 
@@ -597,7 +643,7 @@ class OctopusIOGCoordinator(DataUpdateCoordinator):
         dropped = [n for n in currently_plugged if n != winner]
 
         _LOGGER.warning(
-            "Multiple vehicles report plugged in (%s). Keeping most recent '%s', "
+            "Multiple vehicles count as plugged in (%s). Keeping most recent '%s', "
             "ignoring: %s. Only one vehicle can use the EVSE at a time.",
             ", ".join(currently_plugged), winner, ", ".join(dropped),
         )

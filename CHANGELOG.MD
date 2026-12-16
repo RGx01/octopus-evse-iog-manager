@@ -30,6 +30,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   and Wait Timer. The README shows how to set the charge target from your own automation.
 - **A Desired SoC In Use sensor** for each car, with the flat value or the calendar's, so automations and
   dashboards have one thing to read whichever is on.
+- The README describes what happens when a car goes offline, and what can't be protected against.
 - The README warns that after smart charge is switched off with the car plugged in, the
   car must be disconnected for at least a minute.
 
@@ -53,6 +54,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   its target was written again. 1.4.1 fixed this only for vehicles with a plug sensor.
 - **An earlier car could take over from the latest one** after a restart, or after its
   plug sensor dropped out and came back, when both reported being plugged in.
+- **A car coming back online could have its target rewritten part-way through a charge**, if it
+  said it was unplugged before it said it was plugged in. An unplug that follows a dropout now
+  counts only once it has lasted for the stabilisation delay.
+- **Another car could take over when the charging car went offline**, if it still said it was
+  plugged in from earlier. Now it has to be plugged in later than the charging car.
+- **Manual Plugged In turned itself straight off** if another vehicle's sensor said that one had
+  been plugged in more recently. Turning it on now counts as the latest plug-in.
 
 ### Changed
 - **IOG Calculated Charge Target is now Charge Target, on the Charger device**, with the same

@@ -590,6 +590,151 @@ class TestLatestPlugInWins:
         assert hass.writes == [50, 30]
 
 
+class TestUnplugAfterADropout:
+    """A car's first reports after it has been offline may be wrong."""
+
+    @pytest.fixture
+    def rig(self, plugged_in, hass):
+        """Target written from 40%, then offline for two hours of charging."""
+        plugged_in.wait(minutes=11)
+        assert hass.writes == [40]
+        report(hass, soc="unavailable", plug="unavailable")
+        plugged_in.wait(hours=2)
+        return plugged_in
+
+    def test_a_brief_one_is_ignored(self, rig, hass):
+        report(hass, soc=65, plug="off")
+        data = rig.wait(seconds=30)
+        assert data["connected_vehicle"]["name"] == "A"
+        rig.wait(minutes=8)
+        hass.set("binary_sensor.A", "on")
+        rig.wait(minutes=1)
+        rig.wait(minutes=11)
+        assert (hass.writes, rig.state()) == ([40], "target_set")
+
+    def test_each_dropout_starts_the_count_again(self, rig, hass):
+        for _ in range(3):
+            report(hass, plug="off")
+            rig.wait(minutes=1)
+            rig.wait(minutes=8)
+            report(hass, plug="unavailable")
+            rig.wait(minutes=1)
+        assert rig.state() == "target_set"
+
+    def test_one_that_lasts_is_real(self, rig, hass):
+        """Guard: the session does still end, and the next plug-in is a new one."""
+        report(hass, soc=65, plug="off")
+        rig.wait(minutes=1)
+        rig.wait(minutes=10)
+        assert rig.state() == "idle"
+        report(hass, plug="on")
+        rig.wait(minutes=1)
+        rig.wait(minutes=11)
+        assert hass.writes == [40, 15]
+
+    def test_is_immediate_once_the_car_has_settled(self, rig, hass):
+        """Guard: only the first unplug after a dropout is doubted."""
+        report(hass, soc=65, plug="on")
+        rig.wait(minutes=1)
+        report(hass, plug="off")
+        rig.wait(minutes=1)
+        assert rig.state() == "idle"
+
+    def test_after_a_restart_while_offline(self, rig, hass, coordinator_cls):
+        again = Rig(coordinator_cls, hass, [sensor_car()], desired={"A": 80}).start()
+        report(hass, soc=65, plug="off")
+        again.wait(seconds=30)
+        report(hass, plug="on")
+        again.wait(seconds=30)
+        again.wait(minutes=11)
+        assert hass.writes == [40]
+
+    def test_does_not_turn_the_manual_switch_off(self, coordinator_cls, hass):
+        report(hass, soc=40, plug="on")
+        rig = Rig(
+            coordinator_cls, hass, [sensor_car()], desired={"A": 80}, plugged={"A": True}
+        ).start()
+        report(hass, plug="unavailable")
+        rig.wait(minutes=11)
+        report(hass, plug="off")
+        rig.wait(seconds=30)
+        assert rig.c.get_manual_plugged_in("A")
+
+    def test_a_car_that_was_not_plugged_in_is_not_doubted(self, coordinator_cls, hass):
+        """Guard: or every car would read unknown for a while after a restart."""
+        report(hass, soc=40, plug="unavailable")
+        rig = Rig(coordinator_cls, hass, [sensor_car()]).start()
+        report(hass, plug="off")
+        assert rig.poll()["vehicle_summaries"][0]["plugged_in"] is False
+
+
+class TestChargingCarDropsOut:
+    """B is charging; A still says it is plugged in from earlier."""
+
+    @pytest.fixture
+    def cars(self):
+        return [sensor_car("A"), sensor_car("B")]
+
+    @pytest.fixture
+    def rig(self, coordinator_cls, hass, cars):
+        report(hass, "A", soc=50, plug="on")
+        report(hass, "B", soc=50, plug="off")
+        rig = Rig(coordinator_cls, hass, cars, desired={"A": 100, "B": 80}).start()
+        rig.wait(minutes=11)
+        report(hass, "B", plug="on")
+        rig.poll()
+        rig.wait(minutes=11)
+        assert hass.writes == [50, 30]
+        report(hass, "B", soc="unavailable", plug="unavailable")
+        return rig
+
+    def test_the_other_does_not_take_over(self, rig, hass):
+        rig.wait(minutes=1)
+        data = rig.wait(hours=2)
+        assert data["connected_vehicle"]["name"] == "B"
+        report(hass, "B", soc=60, plug="on")
+        rig.wait(minutes=1)
+        rig.wait(minutes=11)
+        assert (hass.writes, rig.state("B")) == ([50, 30], "target_set")
+
+    def test_nor_after_a_restart(self, rig, hass, coordinator_cls, cars):
+        rig.poll()
+        again = Rig(coordinator_cls, hass, cars, desired={"A": 100, "B": 80}).start()
+        again.wait(minutes=1)
+        again.wait(minutes=11)
+        assert hass.writes == [50, 30]
+
+    def test_nor_if_it_drops_out_too(self, rig, hass):
+        report(hass, "A", plug="unavailable")
+        rig.wait(minutes=1)
+        report(hass, "A", plug="off")
+        rig.wait(seconds=30)
+        report(hass, "A", plug="on")
+        rig.wait(seconds=30)
+        rig.wait(minutes=11)
+        assert hass.writes == [50, 30]
+
+    def test_one_newly_plugged_in_does(self, rig, hass):
+        rig.wait(minutes=1)
+        report(hass, "A", plug="off")
+        rig.wait(minutes=1)
+        report(hass, "A", plug="on")
+        rig.wait(minutes=1)
+        rig.wait(minutes=11)
+        assert hass.writes == [50, 30, 50]
+        assert rig.state("B") == "idle"
+
+    @pytest.mark.parametrize("b_plug", ["unavailable", "on"])
+    def test_turning_its_switch_on_does(self, rig, hass, b_plug):
+        report(hass, "B", plug=b_plug)
+        rig.wait(minutes=1)
+        rig.c.set_manual_plugged_in("A", True)
+        rig.wait(minutes=1)
+        rig.wait(minutes=11)
+        assert rig.c.get_manual_plugged_in("A")
+        assert hass.writes == [50, 30, 50]
+
+
 class TestCalendar:
     """The clock starts at 18:00 on Thursday 1 January 2026."""
 

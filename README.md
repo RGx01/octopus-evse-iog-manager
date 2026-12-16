@@ -40,6 +40,7 @@ It also estimates the gross grid energy (including charging losses) and the tota
 - **Stabilisation delay** — waits (configurable) after plug-in before reading SoC, for slow car integrations.
 - **Flat or 7-day desired SoC** — one desired SoC for every charge, or a different one for each day of the week.
 - **Set once per session** — writes the target once, then leaves it alone until unplugged or you press recalculate. With the 7-day calendar, a car left plugged in gets one each day.
+- **Protected from dropouts** — a car that goes offline while charging, or comes back with wrong readings, doesn't get its target rewritten. See [When a car goes offline](#when-a-car-goes-offline).
 - **Dry run mode** — calculate and display everything without writing to Octopus, to validate first.
 - **Would-be target sensor** — always shows what *would* be written, updated live for sensor-SoC vehicles.
 
@@ -271,20 +272,8 @@ Once set, the target is left alone for the rest of that charging session. The ex
 a car left plugged in with the [7-day calendar](#when-the-target-changes) on, which is given a
 new target each day.
 
-Session state is **persisted**, so restarts, upgrades and config reloads restore
-the session rather than re-writing the target for a car that is already sorted.
-
-Sensor dropouts are handled conservatively:
-
-| situation | behaviour |
-|---|---|
-| Plug sensor `unavailable` / `unknown` | Plug state is *unknown* — the session is **held**, never reset, so there's no re-write when it recovers. |
-| SoC sensor `unavailable` | The last SoC it gave is used, at the end of the stabilisation delay. If it has never given one, the integration **waits**. Never a default value. |
-| Location away | The vehicle counts as not plugged in, so it can't displace one charging at home. |
-| Location `unavailable` / `unknown` | No session starts and nothing is written until it is known. |
-| Location changes after the target is written | Ignored: only an unplug ends the session. |
-| Two vehicles both report being plugged in at home | The one plugged in most recently is used. |
-| Genuine unplug (sensor reads `off`) | Session resets; the next plug-in starts a fresh one. |
+A car going offline, or a restart of Home Assistant, doesn't cause another write: see
+[When a car goes offline](#when-a-car-goes-offline).
 
 To force a fresh write at any time, press **Recalculate**. It writes even when the
 target works out the same as last time. It doesn't write for a vehicle that is away,
@@ -296,6 +285,57 @@ to report after a drive, raise the stabilisation delay, or press **Recalculate**
 The would-be target, energy and charging-time sensors update regardless of all
 this, so you can always see what it *would* do — pressing Recalculate updates
 them even with nothing plugged in.
+
+## When a car goes offline
+
+Car integrations drop out, and cars sleep. Either can happen while a car is plugged in or
+charging, so the charge target is protected from it. In short: **offline is never taken as
+unplugged, and a target that has been set isn't set again because the car went offline or
+came back.**
+
+"Offline" here means that the car's sensors are `unavailable`, `unknown` or missing.
+
+### After the target is set
+
+| What happens | What it does |
+|---|---|
+| The car goes offline while charging, and comes back | Nothing. The session is held, for however long it takes. |
+| It comes back saying it is unplugged, then corrects itself | Nothing. An unplug that follows a dropout counts only once it has lasted for the **stabilisation delay**. At any other time an unplug counts at once. |
+| Its SoC drops out, or comes back wrong (0%, say) | Nothing. The target isn't worked out again during a charge. |
+| Its location drops out, or drifts away from home | Nothing. Only an unplug ends the session. |
+| It goes offline while another car still says it is plugged in from earlier | Nothing. Another car takes over only if it is plugged in later. |
+| Home Assistant restarts, or the integration is updated or reconfigured | Nothing. The session is saved, and carries on even if the car is offline at the time. |
+
+### Before the target is set
+
+This is during the stabilisation delay, or while a refused write is being tried again.
+
+| What is offline | What it does |
+|---|---|
+| Only the SoC | The last SoC it gave is used. A car asleep at home hasn't used any. If it has never given one, nothing is written until it does: a default is never used. |
+| The plug sensor, or the location sensor | Nothing is written until it is back. If the delay is over by then, the target is written straight away. |
+| Octopus, or the Octopus Energy integration | The write is [tried again](#when-does-it-write-to-octopus) until it works. |
+
+### More than one car
+
+| What happens | What it does |
+|---|---|
+| A car is plugged in away from home | With a location sensor, it counts as not plugged in, so it can't displace the one charging at home. Without one, it takes over. |
+| Two cars both say they are plugged in at home | The one plugged in most recently is used. |
+| The charging car is offline, and another is plugged in | The other car takes over, as only one can be on the charger. |
+
+### What it can't protect against
+
+- **A wrong SoC at the moment the target is written** is believed, if it is a number. Press
+  **Recalculate** once the car shows the right one.
+- **Unplugging, driving and plugging in again, all while the car is offline**, looks like one
+  long session, so no new target is set. The same goes for a replug within the stabilisation
+  delay of the car coming back. Press **Recalculate**.
+- **A dropout of under 30 seconds** can fall between two checks and go unseen. A false unplug
+  straight after one counts at once.
+- **The daily target of the [7-day calendar](#a-car-left-plugged-in)** uses the last SoC the car
+  gave, which may be from part-way through its charge if only the SoC is still offline. If the
+  plug sensor is offline too, it waits.
 
 ## The 7-day calendar
 
@@ -416,7 +456,8 @@ hand or from an automation (a charger's own sensor, an NFC tag).
 **When it is turned on**
 
 1. The vehicle counts as plugged in at home, whatever its plug and location sensors say.
-2. Any other vehicle stops counting as plugged in, and its switch turns off.
+2. Any other vehicle stops counting as plugged in, even if its sensors still say it is, and
+   its switch turns off.
 3. The vehicle goes to `waiting` for the stabilisation delay.
 4. The target is worked out and, unless dry run is on, written to Octopus once. It uses the
    SoC sensor or the last value that gave. With no SoC sensor it uses **EV SoC at Plug in**,
@@ -425,7 +466,8 @@ hand or from an automation (a charger's own sensor, an NFC tag).
 
 **It turns itself off when**
 
-- the vehicle's plug sensor goes from plugged in to unplugged,
+- the vehicle's plug sensor goes from plugged in to unplugged (straight after a
+  [dropout](#when-a-car-goes-offline), only once that has lasted for the stabilisation delay),
 - its location goes from home to away, or
 - another vehicle is plugged in at home.
 
