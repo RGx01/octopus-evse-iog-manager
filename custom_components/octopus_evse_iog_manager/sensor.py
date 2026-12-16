@@ -37,6 +37,10 @@ async def async_setup_entry(
     entities.append(IOGConnectedSocSensor(coordinator, entry.entry_id))
     entities.append(IOGConnectedDesiredSocSensor(coordinator, entry.entry_id))
     entities.append(IOGTargetSensor(coordinator, entry.entry_id))
+    entities.append(IOGConnectedWouldBeTargetSensor(coordinator, entry.entry_id))
+    entities.append(IOGConnectedEnergyRequiredSensor(coordinator, entry.entry_id))
+    entities.append(IOGConnectedChargingTimeSensor(coordinator, entry.entry_id))
+    entities.append(IOGConnectedWaitTimerSensor(coordinator, entry.entry_id))
     entities.append(IOGStatusSensor(coordinator, entry.entry_id))
 
     # Per-vehicle sensors
@@ -163,6 +167,9 @@ class IOGTargetSensor(IOGChargerSensor):
     """
     The charge target % last written to Octopus for the vehicle plugged in (or in
     dry run, that would have been).
+
+    Held for the whole charge, unlike the would-be target, so this is the one an
+    automation may copy.
     """
 
     _attr_icon = "mdi:battery-charging"
@@ -491,3 +498,47 @@ class IOGEstimatedChargingTimeSensor(IOGVehicleBaseSensor):
             "current_soc_percent": v.get("current_soc"),
             "desired_soc_percent": v.get("desired_soc"),
         }
+
+
+# ---------------------------------------------------------------------------
+# The same per-vehicle sensors, for whichever vehicle is plugged in
+# ---------------------------------------------------------------------------
+
+class _ConnectedVehicleMixin:
+    """Points a per-vehicle sensor at the connected vehicle, on the charger's device."""
+
+    _key: str
+    _name: str
+
+    def __init__(self, coordinator: OctopusIOGCoordinator, entry_id: str) -> None:
+        super().__init__(coordinator, entry_id, "")
+        self._attr_unique_id = f"{entry_id}_connected_ev_{self._key}"
+        self._attr_name = self._name
+        self._attr_device_info = charger_device_info(entry_id)
+
+    def _vehicle_summary(self) -> dict | None:
+        if not self.coordinator.data or not self.coordinator.entities_restored:
+            return None
+        return self.coordinator.data["connected_vehicle"]
+
+
+class IOGConnectedWouldBeTargetSensor(_ConnectedVehicleMixin, IOGWouldBeTargetSensor):
+    """Follows the SoC, so falls during a charge. See IOGTargetSensor."""
+
+    _key = "would_be_target"
+    _name = "Would-be Charge Target"
+
+
+class IOGConnectedEnergyRequiredSensor(_ConnectedVehicleMixin, IOGEnergyRequiredSensor):
+    _key = "energy_required"
+    _name = "EV Energy Required"
+
+
+class IOGConnectedChargingTimeSensor(_ConnectedVehicleMixin, IOGEstimatedChargingTimeSensor):
+    _key = "estimated_charging_time"
+    _name = "EV Estimated Charging Time"
+
+
+class IOGConnectedWaitTimerSensor(_ConnectedVehicleMixin, IOGWaitTimerSensor):
+    _key = "wait_timer"
+    _name = "Wait Timer"

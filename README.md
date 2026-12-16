@@ -152,8 +152,12 @@ automation or dashboard needn't know your cars by name.
 | `sensor.iog_charger_connected_ev` | Its name, or `None` |
 | `sensor.iog_charger_ev_soc` | Its SoC |
 | `sensor.iog_charger_ev_desired_soc` | Its desired SoC, flat or from the [calendar](#the-7-day-calendar) |
-| `sensor.iog_calculated_charge_target` | **Charge Target**: the charge to add last written to Octopus for it |
+| `sensor.iog_calculated_charge_target` | **Charge Target**: the charge to add last written to Octopus for it. Doesn't change during a charge |
+| `sensor.iog_charger_would_be_charge_target` | What would be written now. **Falls as the car charges** |
 | `binary_sensor.iog_charger_charge_target_set` | On once its target has been written |
+| `sensor.iog_charger_wait_timer` | What is left of the stabilisation delay, in seconds |
+| `sensor.iog_charger_ev_energy_required` | The grid energy it still needs |
+| `sensor.iog_charger_ev_estimated_charging_time` | How long that should take |
 | `sensor.iog_manager_status` | What the integration is doing |
 
 **Connected and set are different.** **EV Connected** is about the cable. **Charge Target
@@ -178,9 +182,56 @@ actions:
         {{ states('sensor.iog_charger_ev_desired_soc') }}%
 ```
 
-With no car connected, the SoCs and the target are `unknown`. A lone vehicle with no plug
+With no car connected, everything about the car is `unknown`. A lone vehicle with no plug
 sensor always counts as connected. In dry run, **Charge Target Set** still comes on, though
 nothing is written: its `dry_run` attribute says so.
+
+### Charge Target or Would-be Charge Target?
+
+| | Charge Target | Would-be Charge Target |
+|---|---|---|
+| Shows | What was last written to Octopus, or in dry run would have been | What would be written now |
+| While the car charges | **Stays the same** | **Falls**, as the car needs less |
+| Changes | Only when a new target is due: for a new plug-in, a **Recalculate**, or the next day of the calendar | Whenever the SoC or desired SoC does |
+| During the stabilisation delay | The one before, or `unknown` after a plug-in | The one about to be set |
+| Use it for | Automations that set or depend on the target | Seeing what would happen |
+
+The charger's **Would-be Charge Target** is the connected car's own. For a car without a SoC
+sensor it changes only when you press **Recalculate** or a target is written.
+
+### Setting the charge target yourself
+
+To have your own automation set the charge target, turn on dry run and copy **Charge
+Target**.
+
+> [!WARNING]
+> Don't copy a **Would-be Charge Target**, the charger's or a car's. Your automation would
+> go on lowering the target as the car charges.
+
+```yaml
+triggers:
+  - trigger: state
+    entity_id: sensor.iog_calculated_charge_target
+    not_to:
+      - unknown
+      - unavailable
+conditions:
+  - condition: template
+    value_template: >-
+      {{ states('sensor.iog_calculated_charge_target') | float(0)
+         != states('number.octopus_energy_YOUR_DEVICE_intelligent_charge_target') | float(0) }}
+actions:
+  - action: number.set_value
+    target:
+      entity_id: number.octopus_energy_YOUR_DEVICE_intelligent_charge_target
+    data:
+      value: "{{ states('sensor.iog_calculated_charge_target') }}"
+```
+
+Keep both safeguards. Without `not_to`, Home Assistant also runs the automation each time one
+of the sensor's attributes changes, and those follow the car's SoC. The condition stops it
+writing the same target again after a restart. Unlike the integration, this doesn't try
+again if Octopus refuses the write.
 
 ## Limitations
 

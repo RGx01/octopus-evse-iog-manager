@@ -25,8 +25,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   ready-by time, not the one it is plugged in on. A car left plugged in is given the next
   day's target after each ready-by time, if it has a SoC sensor that has changed since.
 - **A Charger device, describing whichever car is plugged in**, so automations needn't know
-  your cars by name: EV Connected, Connected EV, EV SoC, EV Desired SoC, Charge Target and
-  Charge Target Set.
+  your cars by name: EV Connected, Connected EV, EV SoC, EV Desired SoC, Charge Target,
+  Charge Target Set, Would-be Charge Target, EV Energy Required, EV Estimated Charging Time
+  and Wait Timer. The README shows how to set the charge target from your own automation.
 - **A Desired SoC In Use sensor** for each car, with the flat value or the calendar's, so automations and
   dashboards have one thing to read whichever is on.
 - The README warns that after smart charge is switched off with the car plugged in, the

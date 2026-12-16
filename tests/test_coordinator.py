@@ -806,6 +806,22 @@ class TestConnectedCar:
         hass.set("binary_sensor.B", "off")
         assert self.read(rig.poll()) == (None, None, False)
 
+    @pytest.mark.parametrize("dry_run", [False, True])
+    def test_the_target_is_held_while_charging(self, rig, hass, dry_run):
+        """An automation may copy it; the would-be target falls as the SoC rises."""
+        rig.c._config["dry_run"] = dry_run
+        hass.set("binary_sensor.B", "on")
+        rig.poll()
+        rig.wait(minutes=11)
+        would_be = []
+        for soc in (52, 58, 64, 70):
+            hass.set("sensor.B", str(soc))
+            data = rig.wait(hours=1)
+            assert self.read(data) == ("B", 20, True)
+            would_be.append(data["connected_vehicle"]["would_be_target"])
+        assert would_be == [18, 12, 6, 5]
+        assert hass.writes == ([] if dry_run else [20])
+
     def test_another_car_takes_over(self, rig, hass):
         hass.set("binary_sensor.B", "on")
         rig.poll()
