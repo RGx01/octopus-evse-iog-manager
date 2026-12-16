@@ -163,6 +163,16 @@ class IOGSessionStateSensor(IOGVehicleBaseSensor):
         v = self._vehicle_summary()
         return v.get("session_state") if v else None
 
+    @property
+    def extra_state_attributes(self) -> dict[str, Any]:
+        v = self._vehicle_summary()
+        if not v:
+            return {}
+        return {
+            "plugged_in_at_home": v.get("plugged_in"),
+            "location": v.get("location"),
+        }
+
 
 class IOGWaitTimerSensor(IOGVehicleBaseSensor):
     """Seconds remaining in stabilisation wait period."""

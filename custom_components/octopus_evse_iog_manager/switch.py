@@ -4,9 +4,9 @@ Switch platform for Octopus EVSE IOG Manager.
 Per vehicle:
   switch.iog_plugged_in_<name> — manual plug override.
 
-Only relevant when the vehicle has no plug sensor configured; if a plug
-sensor IS configured it takes precedence and this switch is ignored by the
-coordinator (but still shown for visibility). Persists across restarts.
+On means plugged in at home, whatever the vehicle's own sensors say: for one with
+no plug sensor, or one asleep that hasn't reported being plugged in. The
+coordinator turns it off when it no longer holds. Persists across restarts.
 """
 from __future__ import annotations
 
@@ -46,8 +46,8 @@ async def async_setup_entry(
     for vcfg in vehicles:
         name = vcfg.get(CONF_VEHICLE_NAME, "EV")
         slug = vehicle_slug(name)
-        # Needed only when there is more than one vehicle and no plug sensor.
-        enabled = not single_vehicle and not vcfg.get(CONF_VEHICLE_PLUG_SENSOR)
+        # A lone vehicle with no plug sensor always counts as plugged in.
+        enabled = not single_vehicle or bool(vcfg.get(CONF_VEHICLE_PLUG_SENSOR))
         async_apply_enabled_rule(
             hass, "switch", f"{entry.entry_id}_plugged_in_{slug}", enabled
         )
@@ -79,10 +79,9 @@ class IOGPluggedInSwitch(SwitchEntity, RestoreEntity):
         self._attr_name = "Manual Plugged In"
         self._attr_device_info = vehicle_device_info(entry_id, self._vehicle_name)
 
-        # Only relevant with 2+ vehicles and no plug sensor. With one vehicle
-        # there is nothing to disambiguate (it's treated as always plugged in);
-        # with a plug sensor the sensor wins.
-        if self._has_plug_sensor or single_vehicle:
+        # Nothing to override: a lone vehicle with no plug sensor is treated as
+        # always plugged in.
+        if single_vehicle and not self._has_plug_sensor:
             self._attr_entity_registry_enabled_default = False
 
     async def async_added_to_hass(self) -> None:
@@ -117,13 +116,16 @@ class IOGPluggedInSwitch(SwitchEntity, RestoreEntity):
 
     @property
     def extra_state_attributes(self) -> dict[str, Any]:
-        if self._single_vehicle:
+        if self._has_plug_sensor:
+            note = (
+                "Set ON if this vehicle is plugged in at home but hasn't reported it. "
+                "Turns itself off when the vehicle is unplugged or leaves."
+            )
+        elif self._single_vehicle:
             note = (
                 "Not needed — only one vehicle is configured, so it is treated as "
                 "always plugged in. Add a second vehicle to use this switch."
             )
-        elif self._has_plug_sensor:
-            note = "Ignored — a plug sensor is configured for this vehicle."
         else:
             note = "Set ON when this vehicle is plugged in (no plug sensor configured)."
         return {"note": note}

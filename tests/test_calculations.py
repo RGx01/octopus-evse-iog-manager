@@ -38,7 +38,7 @@ class TestCalculateIOGTargetPercent:
     Formula under test (matches the proven reference Jinja template):
         kwh_needed  = (desired% - current%) / 100 × vehicle_battery_kwh
         iog_target% = kwh_needed / registered_battery_kwh × 100
-    Truncated to int (not rounded), clamped to [10, 100].
+    Truncated to int (not rounded), clamped to [5, 100].
     """
 
     def test_same_vehicle_as_registered_full_charge(self):
@@ -92,16 +92,16 @@ class TestCalculateIOGTargetPercent:
             vehicle_battery_kwh=60,
             registered_battery_kwh=87,
         )
-        assert target == 10  # clamped to minimum
+        assert target == 5  # clamped to minimum
 
-    def test_clamped_to_minimum_10(self):
+    def test_clamped_to_minimum_5(self):
         target = calculate_iog_target_percent(
             current_soc_percent=99,
             desired_soc_percent=100,
             vehicle_battery_kwh=10,
             registered_battery_kwh=200,
         )
-        assert target == 10
+        assert target == 5
 
     def test_clamped_to_maximum_100(self):
         target = calculate_iog_target_percent(
@@ -183,3 +183,12 @@ class TestChargingTime:
         no_loss = calculate_charging_time(50, 0, 100, 7, 0, 100, 0)
         with_loss = calculate_charging_time(50, 0, 100, 7, 10, 100, 0)
         assert with_loss["total_hours"] > no_loss["total_hours"]
+
+
+class TestWriteRetryDelay:
+    def test_doubles_up_to_thirty_minutes(self):
+        delays = [calculations.write_retry_delay_seconds(n) for n in range(1, 8)]
+        assert delays == [60, 120, 240, 480, 960, 1800, 1800]
+
+    def test_a_long_outage_stays_at_the_cap(self):
+        assert calculations.write_retry_delay_seconds(100_000) == 1800

@@ -1,0 +1,54 @@
+name: Release
+
+# Pushing a tag publishes it. vX.Y.Z-bN is a beta, published as a pre-release so
+# that HACS offers it only to people who have asked for pre-releases. vX.Y.Z is a
+# release, offered to everyone, and must be on main.
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    name: Release
+    runs-on: ubuntu-latest
+    env:
+      TAG: ${{ github.ref_name }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+
+      - name: Run tests and lint
+        run: |
+          pip install ruff -r requirements-test.txt
+          ruff check custom_components tests .github/scripts
+          pytest -q
+
+      - name: Check the version and write the notes
+        id: check
+        run: |
+          kind=$(python .github/scripts/check_release.py "$TAG" notes.md)
+          echo "kind=$kind" >> "$GITHUB_OUTPUT"
+
+      - name: A release must be on main
+        if: steps.check.outputs.kind == 'release'
+        run: git merge-base --is-ancestor "$GITHUB_SHA" origin/main
+
+      - name: Publish the beta
+        if: steps.check.outputs.kind == 'beta'
+        run: gh release create "$TAG" --verify-tag --title "$TAG" --notes-file notes.md --prerelease --latest=false
+
+      - name: Publish the release
+        if: steps.check.outputs.kind == 'release'
+        run: gh release create "$TAG" --verify-tag --title "$TAG" --notes-file notes.md --latest

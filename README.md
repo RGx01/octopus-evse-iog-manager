@@ -69,6 +69,20 @@ Example — a 50 kWh car, 7 kW charger, 10% loss, tapering to 2.9 kW at 95%, cha
 4. Restart Home Assistant
 5. **Settings → Devices & Services → Add Integration → Octopus EVSE IOG Manager**
 
+### Trying a beta
+
+Betas are pre-releases, which HACS doesn't offer unless you ask:
+
+1. **Settings → Devices & Services → HACS**, and open this integration's device.
+2. Enable its **Pre-release** entity, which is disabled by default, and turn it on.
+3. Install the update HACS then offers, and restart Home Assistant.
+
+A beta replaces the version you have and keeps your settings. Turn on **Dry run** if you
+would rather it didn't write to Octopus. You are offered the release once it is out.
+
+To go back, turn **Pre-release** off, choose **Redownload** on the integration's page in
+HACS, pick the version you want, and restart.
+
 ### Manual
 
 Copy `custom_components/octopus_evse_iog_manager/` into your HA `config/custom_components/` directory and restart.
@@ -88,6 +102,12 @@ Copy `custom_components/octopus_evse_iog_manager/` into your HA `config/custom_c
 - **Rate-limited power (kW)** — the reduced rate above the knee (used only if the knee is below 100%).
 - **SoC sensor** and **plug sensor** — both optional. Leave the SoC sensor blank to enter the vehicle's SoC by hand via its **EV SoC at Plug in** number; leave the plug sensor blank to use its Manual Plugged In switch.
 
+- **Location sensor** — optional, for a car that also charges away from home. `home`
+  is home, `unknown`/`unavailable` is unknown, and **anything else** (`not_home`,
+  `away`, a zone, a town) is away. Don't use a sensor that shows an address: it would
+  always read as away. The car's **Session State** sensor shows how it is being read,
+  in its `location` attribute.
+
 ### Reconfiguring / after an upgrade
 
 To change settings or pick up new options added in an update, go to **Settings → Devices & Services → Octopus EVSE IOG Manager → Configure**, choose **Edit an existing vehicle**, and save. New per-vehicle fields default to sensible values until you set them.
@@ -102,8 +122,8 @@ If you enable or disable one of them yourself, that choice is respected.
 |---|---|
 | `number.…_desired_soc` | Target charge level you want |
 | `number.…_manual_soc` | **EV SoC at Plug in** — the SoC to use for vehicles with no SoC sensor (disabled if a sensor is configured) |
-| `switch.…_manual_plugged_in` | Manual plug state (disabled unless 2+ vehicles and no plug sensor) |
-| `button.…_recalculate` | Recalculate and (if applicable) write the target. Disabled where a plug event already drives the write |
+| `switch.…_manual_plugged_in` | Says the vehicle is plugged in at home, whatever its sensors say (disabled for a lone vehicle with no plug sensor) |
+| `button.…_recalculate` | Recalculate and (if applicable) write the target |
 | `sensor.…_would_be_charge_target` | The % that would be written to Octopus |
 | `sensor.…_estimated_charging_time` | Estimated time to reach the desired SoC |
 | `sensor.…_soc` | Effective SoC in use |
@@ -131,8 +151,17 @@ reaching `TARGET_SET` — which requires all of:
 - the vehicle is plugged in (a lone vehicle with no plug sensor always counts as
   plugged in),
 - the stabilisation delay has elapsed (skipped for manual-SoC vehicles),
-- a **real** SoC reading is available,
+- there is a **real** SoC reading, if only an earlier one,
+- if it has a location sensor, the vehicle is at home,
 - dry run is off.
+
+If the write fails, the vehicle stays in `WAITING` and it is tried again after 1
+minute, then 2, 4, 8 and 16, then every 30 minutes until it works or the vehicle is
+unplugged. **IOG Manager Status** shows `write_retrying` meanwhile, and each failure
+is logged. Octopus's "An internal error occurred" (`KT-CT-4374`) is one such failure.
+
+The lowest target Octopus accepts is 5%, so that is what is written for a vehicle
+already at its desired SoC.
 
 Once set, the target is left alone for the rest of that charging session.
 
@@ -144,10 +173,31 @@ Sensor dropouts are handled conservatively:
 | situation | behaviour |
 |---|---|
 | Plug sensor `unavailable` / `unknown` | Plug state is *unknown* — the session is **held**, never reset, so there's no re-write when it recovers. |
-| SoC sensor `unavailable` | SoC is *unknown* — the integration **waits** rather than writing a target from a stale or default value. |
+| SoC sensor `unavailable` | The last SoC it gave is used, at the end of the stabilisation delay. If it has never given one, the integration **waits**. Never a default value. |
+| Location away | The vehicle counts as not plugged in, so it can't displace one charging at home. |
+| Location `unavailable` / `unknown` | No session starts and nothing is written until it is known. |
+| Location changes after the target is written | Ignored: only an unplug ends the session. |
+| Two vehicles both report being plugged in at home | The one plugged in most recently is used. |
 | Genuine unplug (sensor reads `off`) | Session resets; the next plug-in starts a fresh one. |
 
-To force a fresh write at any time, press **Recalculate**.
+To force a fresh write at any time, press **Recalculate**. It writes even when the
+target works out the same as last time. It doesn't write for a vehicle that is away,
+or whose location is unknown.
+
+### A car that is asleep
+
+A car left parked for days may sleep to save its 12 V battery, and not report being
+plugged in. Turn on its **Manual Plugged In** switch, by hand or from an automation
+(a charger's own sensor, an NFC tag). It then counts as plugged in at home whatever
+its sensors say, and its target is worked out from its last known SoC, which is right
+for a car that hasn't moved.
+
+The switch turns itself off when the car's plug sensor goes from on to off, when its
+location goes from home to away, or when another vehicle is plugged in.
+
+The target is written once and isn't corrected if the car later reports a different
+SoC. If your car is slow to report after a drive, raise the stabilisation delay, or
+press **Recalculate** once it has.
 
 The would-be target, energy and charging-time sensors update regardless of all
 this, so you can always see what it *would* do — pressing Recalculate updates
@@ -162,8 +212,8 @@ automatically by Home Assistant (2026.3+), appearing on the device page. The
 
 ## Development
 
-Unit tests cover the calculation and resolution logic and need no Home Assistant
-install:
+Unit tests cover the calculation and resolution logic and the coordinator's state
+machine, and need no Home Assistant install:
 
 ```bash
 pip install -r requirements-test.txt
@@ -172,6 +222,17 @@ pytest
 
 They run automatically on every pull request, alongside hassfest and HACS
 validation.
+
+### Releasing
+
+Pushing a tag publishes it, once the tests pass and `manifest.json` carries the same
+version. The notes are the version's section of `CHANGELOG.MD`.
+
+- **Beta:** on the feature branch, set the version to `X.Y.Z-bN`, commit, and push the
+  tag `vX.Y.Z-bN`. It is published as a pre-release. Leave `main` alone, so that it
+  stays at what users have.
+- **Release:** set the version to `X.Y.Z`, date its changelog section, merge to `main`,
+  and tag that commit `vX.Y.Z`.
 
 ## License
 

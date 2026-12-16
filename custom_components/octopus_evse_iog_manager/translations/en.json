@@ -26,13 +26,15 @@
           "vehicle_rate_limit_power_kw": "Rate-limited power (kW)",
           "vehicle_soc_sensor": "State of Charge (SoC) sensor",
           "vehicle_plug_sensor": "Plug / charger connected sensor",
-          "vehicle_max_charger_power_kw": "Max charger power (kW)"
+          "vehicle_max_charger_power_kw": "Max charger power (kW)",
+          "vehicle_location_sensor": "Location sensor"
         },
         "data_description": {
           "vehicle_charging_loss_percent": "Helps predict the total dispatch and estimate total charging time. Leave at 10% if you're not sure.",
           "vehicle_rate_limit_soc_percent": "If your car rate-limits near the end of charge, set the SoC where that starts (e.g. 95%). Helps estimate total charging time. Leave at 100% if you don't care about charging-time estimates.",
           "vehicle_rate_limit_power_kw": "Used only if the rate-limit SoC is below 100%. The reduced power the car pulls above the knee. Helps estimate total charging time.",
-          "vehicle_max_charger_power_kw": "The typical maximum power this vehicle charges at (default 7 kW). Used to calculate the estimated charging time."
+          "vehicle_max_charger_power_kw": "The typical maximum power this vehicle charges at (default 7 kW). Used to calculate the estimated charging time.",
+          "vehicle_location_sensor": "Optional. Stops the car counting as plugged in while it charges away from home. \"home\" is home; any other place is away. Don't use a sensor that shows an address: it would always read as away."
         }
       },
       "add_another": {
@@ -79,13 +81,15 @@
           "vehicle_rate_limit_power_kw": "Rate-limited power (kW)",
           "vehicle_soc_sensor": "State of Charge (SoC) sensor",
           "vehicle_plug_sensor": "Plug / charger connected sensor",
-          "vehicle_max_charger_power_kw": "Max charger power (kW)"
+          "vehicle_max_charger_power_kw": "Max charger power (kW)",
+          "vehicle_location_sensor": "Location sensor"
         },
         "data_description": {
           "vehicle_charging_loss_percent": "Helps predict the total dispatch and estimate total charging time. Leave at 10% if you're not sure.",
           "vehicle_rate_limit_soc_percent": "If your car rate-limits near the end of charge, set the SoC where that starts (e.g. 95%). Helps estimate total charging time. Leave at 100% if you don't care about charging-time estimates.",
           "vehicle_rate_limit_power_kw": "Used only if the rate-limit SoC is below 100%. The reduced power the car pulls above the knee. Helps estimate total charging time.",
-          "vehicle_max_charger_power_kw": "The typical maximum power this vehicle charges at (default 7 kW). Used to calculate the estimated charging time."
+          "vehicle_max_charger_power_kw": "The typical maximum power this vehicle charges at (default 7 kW). Used to calculate the estimated charging time.",
+          "vehicle_location_sensor": "Optional. Stops the car counting as plugged in while it charges away from home. \"home\" is home; any other place is away. Don't use a sensor that shows an address: it would always read as away."
         }
       },
       "remove_vehicle": {
@@ -106,13 +110,15 @@
           "vehicle_rate_limit_power_kw": "Rate-limited power (kW)",
           "vehicle_soc_sensor": "State of Charge (SoC) sensor",
           "vehicle_plug_sensor": "Plug / charger connected sensor",
-          "vehicle_max_charger_power_kw": "Max charger power (kW)"
+          "vehicle_max_charger_power_kw": "Max charger power (kW)",
+          "vehicle_location_sensor": "Location sensor"
         },
         "data_description": {
           "vehicle_charging_loss_percent": "Helps predict the total dispatch and estimate total charging time. Leave at 10% if you're not sure.",
           "vehicle_rate_limit_soc_percent": "If your car rate-limits near the end of charge, set the SoC where that starts (e.g. 95%). Helps estimate total charging time. Leave at 100% if you don't care about charging-time estimates.",
           "vehicle_rate_limit_power_kw": "Used only if the rate-limit SoC is below 100%. The reduced power the car pulls above the knee. Helps estimate total charging time.",
-          "vehicle_max_charger_power_kw": "The typical maximum power this vehicle charges at (default 7 kW). Used to calculate the estimated charging time."
+          "vehicle_max_charger_power_kw": "The typical maximum power this vehicle charges at (default 7 kW). Used to calculate the estimated charging time.",
+          "vehicle_location_sensor": "Optional. Stops the car counting as plugged in while it charges away from home. \"home\" is home; any other place is away. Don't use a sensor that shows an address: it would always read as away."
         }
       },
       "select_vehicle_to_edit": {

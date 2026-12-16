@@ -3,36 +3,55 @@ Update coordinator for Octopus EVSE IOG Manager.
 
 State machine per vehicle:
   IDLE       → plug detected → WAITING (stabilisation delay)
-  WAITING    → delay elapsed + SoC valid → TARGET_SET (write once)
+  WAITING    → delay elapsed + SoC valid → target written → TARGET_SET
+  WAITING    → write failed → WAITING (retried with exponential back-off)
   TARGET_SET → unplugged → IDLE
   TARGET_SET → recalculate button → WAITING (re-triggers flow)
 
 The session state is persisted, so a restart, upgrade or config reload restores
 TARGET_SET rather than re-running the write for a car that is already sorted.
 
+The state machine does not run until the number and switch entities have
+restored the user's values: before that the coordinator only holds defaults.
+
 Manual SoC bypass:
   When a vehicle's SoC is provided manually (no sensor configured), pressing
   recalculate skips the stabilisation delay and writes immediately.
 
 SoC resolution:
-  sensor value if configured AND available; None if configured but unavailable
-  (never substitutes a fallback); manual number only when no sensor is set.
+  sensor value if configured AND available; the last one it gave if it is now
+  unavailable; None if it has never given one. Manual number only when no sensor
+  is set. A car asleep at home can't report, so its last SoC is the right one.
+  The target is written once, at the end of the stabilisation delay, and is not
+  corrected if the car reports a different SoC later.
 
 Plug resolution (tri-state):
   True / False from the plug sensor, or None when it is unavailable or
   unrecognised. None means "unknown" and holds the current state — it is never
   treated as unplugged, so a sensor dropout can't reset a session.
+
+Location (optional):
+  A car must be at home as well as plugged in to start a session or be written
+  for. Away counts as not plugged in, unknown holds. Once the target has been
+  written only an unplug ends the session, so the location can drift.
+
+Manual Plugged In:
+  For a car with no plug sensor, or one asleep that hasn't reported the plug-in.
+  On means plugged in at home, whatever the car's sensors say. It ends when a
+  sensor that had come to agree with it says otherwise, or another car is
+  plugged in.
 """
 from __future__ import annotations
 
 import logging
-from datetime import timedelta
+from datetime import datetime, timedelta
 from typing import Any
 
 from homeassistant.components.number import DOMAIN as NUMBER_DOMAIN
 from homeassistant.components.number import SERVICE_SET_VALUE
-from homeassistant.const import ATTR_ENTITY_ID
+from homeassistant.const import ATTR_ENTITY_ID, STATE_UNAVAILABLE
 from homeassistant.core import HomeAssistant, callback
+from homeassistant.exceptions import HomeAssistantError
 from homeassistant.util import dt as dt_util
 from homeassistant.helpers.dispatcher import async_dispatcher_send
 from homeassistant.helpers.storage import Store
@@ -42,7 +61,10 @@ from .calculations import (
     calculate_charging_time,
     calculate_iog_target_percent,
     calculate_required_energy,
+    resolve_at_home,
     resolve_plug_state,
+    resolve_plugged_in_here,
+    write_retry_delay_seconds,
 )
 from .const import (
     CONF_CHARGING_LOSS_PERCENT,
@@ -51,6 +73,7 @@ from .const import (
     CONF_REGISTERED_BATTERY_KWH,
     CONF_VEHICLE_BATTERY_KWH,
     CONF_VEHICLE_CHARGING_LOSS_PERCENT,
+    CONF_VEHICLE_LOCATION_SENSOR,
     CONF_VEHICLE_MAX_CHARGER_POWER_KW,
     CONF_VEHICLE_NAME,
     CONF_VEHICLE_PLUG_SENSOR,
@@ -113,12 +136,22 @@ class OctopusIOGCoordinator(DataUpdateCoordinator):
             hass, STORAGE_VERSION, f"{DOMAIN}.{entry_id}.sessions"
         )
 
-        # State machine — keyed by vehicle name
+        # State machine — keyed by vehicle name. While a write is being retried
+        # the entry also holds "write_failures" and "retry_at"; both go when the
+        # entry is replaced by an unplug or a recalculate. Neither is persisted,
+        # so a restart tries again straight away.
         self._vehicle_states: dict[str, dict] = {}
 
         # Tracks when each vehicle was first seen plugged in, for
         # most-recent-wins conflict resolution across sensors
-        self._plug_seen_at: dict = {}
+        self._plug_seen_at: dict[str, datetime] = {}
+
+        # The last SoC each vehicle's sensor gave, for when it goes unavailable
+        self._last_soc: dict[str, float] = {}
+
+        # For each vehicle whose manual switch is on, which of its sensors have
+        # since agreed with it ("plug", "location")
+        self._switch_agreed: dict[str, set[str]] = {}
 
         names = [v.get(CONF_VEHICLE_NAME, "EV") for v in config_data.get(CONF_VEHICLES, [])]
 
@@ -131,7 +164,10 @@ class OctopusIOGCoordinator(DataUpdateCoordinator):
         self._last_calculated_target: int | None = None
         self._last_calculation: dict | None = None
         self._last_active_vehicle: dict | None = None
-        self._last_written_target: dict[str, int] = {}
+
+        # Set once the entities have restored the user's saved values. The first
+        # refresh runs before that, with nothing but defaults to go on.
+        self._entities_restored = False
 
         # Cached BCD Octopus target entity id (discovered by pattern match)
         self._resolved_target_entity: str | None = None
@@ -174,13 +210,26 @@ class OctopusIOGCoordinator(DataUpdateCoordinator):
                 "state": vs.get("state", STATE_IDLE),
                 "plug_detected_at": detected,
             }
-            written = vs.get("last_written_target")
-            if written is not None:
-                self._last_written_target[name] = written
-            _LOGGER.debug(
-                "Restored '%s': state=%s last_written=%s",
-                name, vs.get("state"), written,
-            )
+            if vs.get("last_soc") is not None:
+                self._last_soc[name] = vs["last_soc"]
+            self._switch_agreed[name] = set(vs.get("switch_agreed") or ())
+            seen_raw = vs.get("plug_seen_at")
+            seen = dt_util.parse_datetime(seen_raw) if seen_raw else None
+            if seen is not None:
+                self._plug_seen_at[name] = seen
+            _LOGGER.debug("Restored '%s': state=%s", name, vs.get("state"))
+
+    @callback
+    def async_entities_restored(self) -> None:
+        """
+        Start the state machine, now the entities have restored their values.
+
+        The figures cached by the first refresh came from the defaults, so they
+        are dropped and worked out again.
+        """
+        self._entities_restored = True
+        self._vehicle_calc.clear()
+        self.hass.async_create_task(self.async_request_refresh())
 
     @callback
     def _session_payload(self) -> dict:
@@ -188,10 +237,13 @@ class OctopusIOGCoordinator(DataUpdateCoordinator):
         vehicles = {}
         for name, vs in self._vehicle_states.items():
             detected = vs.get("plug_detected_at")
+            seen = self._plug_seen_at.get(name)
             vehicles[name] = {
                 "state": vs.get("state", STATE_IDLE),
                 "plug_detected_at": detected.isoformat() if detected else None,
-                "last_written_target": self._last_written_target.get(name),
+                "plug_seen_at": seen.isoformat() if seen else None,
+                "last_soc": self._last_soc.get(name),
+                "switch_agreed": sorted(self._switch_agreed.get(name, ())),
             }
         return {"vehicles": vehicles}
 
@@ -260,6 +312,7 @@ class OctopusIOGCoordinator(DataUpdateCoordinator):
         one vehicle plugged in. Switch entities listen for the dispatched
         signal to update their own UI state.
         """
+        self._switch_agreed.pop(vehicle_name, None)
         if value:
             for other in self._manual_plugged_in:
                 self._manual_plugged_in[other] = (other == vehicle_name)
@@ -315,6 +368,7 @@ class OctopusIOGCoordinator(DataUpdateCoordinator):
                     "state": STATE_WAITING,
                     "plug_detected_at": dt_util.utcnow(),
                 }
+        self._schedule_session_save()
         self.hass.async_create_task(self.async_request_refresh())
 
     # ------------------------------------------------------------------
@@ -339,29 +393,35 @@ class OctopusIOGCoordinator(DataUpdateCoordinator):
 
     def _resolve_soc(self, vehicle_name: str) -> tuple[float | None, str]:
         """
-        Return (soc, source) where source is 'sensor', 'sensor_unavailable' or
-        'manual'.
+        Return (soc, source) where source is 'sensor', 'last_known',
+        'sensor_unavailable' or 'manual'.
 
-        If a SoC sensor is configured but currently unavailable we return None
-        rather than substituting the manual value. Silently falling back means a
-        sensor dropout can produce a charge target computed from a number the
-        user never entered — callers must refuse to write on None.
+        If a SoC sensor is configured but currently unavailable we return the
+        last value it gave, or None if there has never been one. Never the manual
+        value: a sensor dropout could then produce a charge target computed from a
+        number the user never entered — callers must refuse to write on None.
         """
         vcfg = self._vehicle_config(vehicle_name)
         soc_entity = vcfg.get(CONF_VEHICLE_SOC_SENSOR) if vcfg else None
         if soc_entity:
             sensor_soc = _safe_float(self._get_state(soc_entity))
             if sensor_soc is not None:
+                if self._last_soc.get(vehicle_name) != sensor_soc:
+                    self._last_soc[vehicle_name] = sensor_soc
+                    self._schedule_session_save()
                 return sensor_soc, "sensor"
+            if vehicle_name in self._last_soc:
+                return self._last_soc[vehicle_name], "last_known"
             return None, "sensor_unavailable"
         return self._manual_soc.get(vehicle_name, DEFAULT_MANUAL_SOC_PERCENT), "manual"
 
     def _resolve_plugged_in(self, vehicle_name: str) -> bool | None:
         """
-        Return True / False / None, where None means *unknown*.
+        Return what the vehicle's own sensors say: True / False / None, where None
+        means *unknown*. The manual switch overrides this.
 
         Plug sensor if configured; otherwise a lone vehicle is treated as always
-        connected (nothing to disambiguate against), else the manual switch.
+        connected (nothing to disambiguate against), else not plugged in.
         Unknown only ever comes from an unavailable or unrecognised sensor, and
         holds the current state rather than resetting the session.
         """
@@ -371,7 +431,45 @@ class OctopusIOGCoordinator(DataUpdateCoordinator):
             return resolve_plug_state(self._get_state(plug_entity))
         if len(self._config.get(CONF_VEHICLES, [])) <= 1:
             return True
-        return self._manual_plugged_in.get(vehicle_name, False)
+        return False
+
+    def _turn_off_manual_switch(self, vehicle_name: str, why: str) -> None:
+        _LOGGER.info("Turning off Manual Plugged In for '%s' — %s", vehicle_name, why)
+        self._manual_plugged_in[vehicle_name] = False
+        self._switch_agreed.pop(vehicle_name, None)
+        async_dispatcher_send(self.hass, SIGNAL_MANUAL_PLUG_UPDATED)
+
+    def _manual_switch_holds(
+        self, vehicle_name: str, plugged_in: bool | None, at_home: bool | None
+    ) -> bool:
+        """
+        True if the manual switch is on and still stands.
+
+        It is there for a car whose sensors haven't caught up, so one that says
+        "unplugged" or "away" doesn't end it until it has first agreed: going
+        from plugged in to unplugged, or from home to away, is real news.
+        """
+        if not self._manual_plugged_in.get(vehicle_name):
+            return False
+        agreed = self._switch_agreed.setdefault(vehicle_name, set())
+        for sensor, value in (("plug", plugged_in), ("location", at_home)):
+            if value is False and sensor in agreed:
+                self._turn_off_manual_switch(
+                    vehicle_name, "unplugged" if sensor == "plug" else "away from home"
+                )
+                return False
+            if value is True and sensor not in agreed:
+                agreed.add(sensor)
+                self._schedule_session_save()
+        return True
+
+    def _resolve_location(self, vcfg: dict) -> str | None:
+        """'home', 'away' or 'unknown'; None if no location sensor is configured."""
+        entity = vcfg.get(CONF_VEHICLE_LOCATION_SENSOR)
+        if not entity:
+            return None
+        at_home = resolve_at_home(self._get_state(entity))
+        return {True: "home", False: "away", None: "unknown"}[at_home]
 
     # ------------------------------------------------------------------
     # Internal helpers
@@ -407,13 +505,16 @@ class OctopusIOGCoordinator(DataUpdateCoordinator):
         """
         now = dt_util.utcnow()
 
-        # Maintain first-seen timestamps
+        # Maintain first-seen timestamps. Unknown keeps its timestamp, or a car
+        # whose sensor drops out and returns would look like the latest arrival.
         currently_plugged = [v["name"] for v in vehicles if v["plugged_in"] is True]
-        for name in list(self._plug_seen_at.keys()):
-            if name not in currently_plugged:
-                self._plug_seen_at.pop(name, None)
+        for v in vehicles:
+            if v["plugged_in"] is False:
+                self._plug_seen_at.pop(v["name"], None)
         for name in currently_plugged:
-            self._plug_seen_at.setdefault(name, now)
+            if name not in self._plug_seen_at:
+                self._plug_seen_at[name] = now
+                self._schedule_session_save()
 
         if len(currently_plugged) <= 1:
             return None
@@ -431,6 +532,8 @@ class OctopusIOGCoordinator(DataUpdateCoordinator):
         for v in vehicles:
             if v["name"] in dropped:
                 v["plugged_in"] = False
+                if self._manual_plugged_in.get(v["name"]):
+                    self._turn_off_manual_switch(v["name"], f"'{winner}' is plugged in")
 
         return winner
 
@@ -440,6 +543,16 @@ class OctopusIOGCoordinator(DataUpdateCoordinator):
             name = vcfg.get(CONF_VEHICLE_NAME, "EV")
             current_soc, soc_source = self._resolve_soc(name)
             plugged_in = self._resolve_plugged_in(name)
+            location = self._resolve_location(vcfg)
+            at_home = {"home": True, "away": False}.get(location)
+            if self._manual_switch_holds(name, plugged_in, at_home):
+                plugged_in = True
+            elif location is not None:
+                plugged_in = resolve_plugged_in_here(
+                    plugged_in,
+                    at_home,
+                    session_done=self.get_session_state(name) == STATE_TARGET_SET,
+                )
 
             # Per-vehicle charging loss (moved from global in 1.2.0). Fall back
             # to the old global value if present, then the default, so existing
@@ -478,10 +591,15 @@ class OctopusIOGCoordinator(DataUpdateCoordinator):
                 "charger_power": charger_power,
                 "has_soc_sensor": bool(vcfg.get(CONF_VEHICLE_SOC_SENSOR)),
                 "has_plug_sensor": bool(vcfg.get(CONF_VEHICLE_PLUG_SENSOR)),
+                "location": location,
             })
         return result
 
     def _tick_state_machine(self, vehicles: list[dict]) -> dict | None:
+        """
+        Advance every vehicle's state. Returns the vehicle whose target is due to
+        be written, if any: it stays WAITING until the write succeeds.
+        """
         delay = timedelta(minutes=self._stabilisation_delay_minutes())
         now = dt_util.utcnow()
         vehicle_to_action = None
@@ -495,7 +613,7 @@ class OctopusIOGCoordinator(DataUpdateCoordinator):
             current_state = vs["state"]
 
             if plugged_in is None:
-                # Unknown (sensor unavailable/unrecognised). Hold whatever state
+                # Unknown (plug or location unavailable/unrecognised). Hold whatever state
                 # we're in — treating this as an unplug would reset the session
                 # and re-write the target when the sensor comes back.
                 _LOGGER.debug(
@@ -505,12 +623,11 @@ class OctopusIOGCoordinator(DataUpdateCoordinator):
 
             if not plugged_in:
                 if current_state != STATE_IDLE:
-                    _LOGGER.info("'%s' unplugged — resetting to IDLE", name)
+                    _LOGGER.info("'%s' no longer plugged in at home — resetting to IDLE", name)
                     self._vehicle_states[name] = {"state": STATE_IDLE, "plug_detected_at": None}
                     self._last_calculated_target = None
                     self._last_calculation = None
                     self._last_active_vehicle = None
-                    self._last_written_target.pop(name, None)
                     self._schedule_session_save()
                 continue
 
@@ -524,20 +641,21 @@ class OctopusIOGCoordinator(DataUpdateCoordinator):
 
             elif current_state == STATE_WAITING:
                 detected_at = vs.get("plug_detected_at") or now
-                if (now - detected_at) >= delay:
+                retry_at = vs.get("retry_at")
+                if retry_at is not None and now < retry_at:
+                    _LOGGER.debug("'%s' next write attempt at %s", name, retry_at)
+                elif (now - detected_at) >= delay:
                     if v["current_soc"] is None:
                         _LOGGER.warning(
-                            "'%s' delay elapsed but SoC unavailable (%s) — staying WAITING, "
-                            "not writing a target from stale data",
-                            name, v["soc_source"],
+                            "'%s' delay elapsed but its SoC sensor has never given a "
+                            "reading — staying WAITING",
+                            name,
                         )
                     else:
                         _LOGGER.info(
                             "'%s' ready (SoC=%.0f%% via %s, desired=%.0f%%) — writing target",
                             name, v["current_soc"], v["soc_source"], v["desired_soc"],
                         )
-                        self._vehicle_states[name]["state"] = STATE_TARGET_SET
-                        self._schedule_session_save()
                         vehicle_to_action = v
 
             elif current_state == STATE_TARGET_SET:
@@ -592,6 +710,7 @@ class OctopusIOGCoordinator(DataUpdateCoordinator):
     async def _async_write_iog_target(
         self, vehicle_name: str, target_percent: int, dry_run: bool
     ) -> None:
+        """Write the target to Octopus. Raises if it could not be written."""
         target_entity = self._resolve_iog_target_entity()
 
         if dry_run:
@@ -599,21 +718,23 @@ class OctopusIOGCoordinator(DataUpdateCoordinator):
                 "[DRY RUN] Would set %s to %d%% for '%s'",
                 target_entity or "(target entity not found)", target_percent, vehicle_name,
             )
-            self._last_written_target[vehicle_name] = target_percent
-            self._schedule_session_save()
-            return
-
-        if target_percent == self._last_written_target.get(vehicle_name):
             return
 
         if target_entity is None:
-            _LOGGER.warning(
-                "No Octopus intelligent charge target entity found "
-                "(looked for %s*%s). Is the Octopus Energy integration installed "
-                "and on an Intelligent Go tariff?",
-                IOG_TARGET_ENTITY_PREFIX, IOG_TARGET_ENTITY_SUFFIX,
+            raise HomeAssistantError(
+                "No Octopus intelligent charge target entity found (looked for "
+                f"{IOG_TARGET_ENTITY_PREFIX}*{IOG_TARGET_ENTITY_SUFFIX}). Is the Octopus "
+                "Energy integration installed and on an Intelligent Go tariff?"
             )
-            return
+
+        # Home Assistant skips an unavailable entity without raising, which would
+        # look like a successful write.
+        state = self.hass.states.get(target_entity)
+        if state is None or state.state == STATE_UNAVAILABLE:
+            raise HomeAssistantError(f"{target_entity} is unavailable")
+
+        # Octopus Energy integrations from before August 2026 refuse under 10%.
+        target_percent = max(target_percent, int(state.attributes.get("min", 0)))
 
         _LOGGER.info("Setting %s to %d%% for '%s'", target_entity, target_percent, vehicle_name)
         await self.hass.services.async_call(
@@ -622,12 +743,86 @@ class OctopusIOGCoordinator(DataUpdateCoordinator):
             {ATTR_ENTITY_ID: target_entity, "value": target_percent},
             blocking=True,
         )
-        self._last_written_target[vehicle_name] = target_percent
+
+    async def _async_action_vehicle(
+        self, vehicle: dict, registered_kwh: float, dry_run: bool
+    ) -> bool:
+        """
+        Write one vehicle's target, moving it to TARGET_SET only if that works.
+
+        Any failure is retried with exponential back-off while the vehicle stays
+        plugged in. It can't be narrowed to particular Octopus error codes (such
+        as KT-CT-4374): the Octopus Energy integration logs the code but leaves
+        it out of the exception, which is a plain Exception subclass.
+        """
+        name = vehicle["name"]
+        # Held by reference: a recalculate during the write replaces the entry,
+        # and must not then be marked as done by this one.
+        vs = self._vehicle_states[name]
+
+        # Always from the values in force now. A manual-SoC vehicle's cached
+        # figures are only refreshed on request, so may predate its SoC.
+        result = self._compute_vehicle(vehicle, registered_kwh)
+
+        try:
+            await self._async_write_iog_target(name, result["target"], dry_run)
+        except Exception as err:  # noqa: BLE001 - see docstring
+            failures = vs.get("write_failures", 0) + 1
+            delay = write_retry_delay_seconds(failures)
+            vs["write_failures"] = failures
+            vs["retry_at"] = dt_util.utcnow() + timedelta(seconds=delay)
+            _LOGGER.warning(
+                "Could not set the charge target for '%s' (attempt %d): %s. "
+                "Trying again in %d min",
+                name, failures, err or type(err).__name__, delay // 60,
+            )
+            return False
+
+        vs["state"] = STATE_TARGET_SET
+        vs.pop("write_failures", None)
+        vs.pop("retry_at", None)
         self._schedule_session_save()
+        self._last_calculated_target = result["target"]
+        self._last_calculation = result["calc"]
+        self._last_active_vehicle = vehicle
+        return True
 
     # ------------------------------------------------------------------
     # DataUpdateCoordinator interface
     # ------------------------------------------------------------------
+
+    def _compute_vehicle(self, v: dict, registered_kwh: float) -> dict:
+        """Work out and cache one vehicle's figures. Needs a known current_soc."""
+        target = calculate_iog_target_percent(
+            current_soc_percent=v["current_soc"],
+            desired_soc_percent=v["desired_soc"],
+            vehicle_battery_kwh=v["battery_kwh"],
+            registered_battery_kwh=registered_kwh,
+        )
+        calc = calculate_required_energy(
+            battery_kwh=v["battery_kwh"],
+            current_soc_percent=v["current_soc"],
+            desired_soc_percent=v["desired_soc"],
+            charging_loss_percent=v["charging_loss"],
+        )
+        charge_time = calculate_charging_time(
+            battery_kwh=v["battery_kwh"],
+            current_soc_percent=v["current_soc"],
+            desired_soc_percent=v["desired_soc"],
+            charger_power_kw=v["charger_power"],
+            charging_loss_percent=v["charging_loss"],
+            rate_limit_soc_percent=v["rate_limit_soc"],
+            rate_limit_power_kw=v["rate_limit_power"],
+        )
+        result = {
+            "target": target,
+            "calc": calc,
+            "charge_time": charge_time,
+            "soc_used": v["current_soc"],
+            "soc_source": v["soc_source"],
+        }
+        self._vehicle_calc[v["name"]] = result
+        return result
 
     def _compute_vehicle_targets(self, vehicles: list[dict], registered_kwh: float) -> None:
         """
@@ -638,7 +833,8 @@ class OctopusIOGCoordinator(DataUpdateCoordinator):
           - sensor SoC available → recompute every poll (continuous)
           - manual SoC           → recompute only when a manual recalc was
                                     requested (button press); otherwise keep
-                                    the last cached value.
+                                    the last cached value. The write itself
+                                    always recomputes.
         Requires a valid current_soc; if unavailable, the cache is left as-is.
         """
         for v in vehicles:
@@ -653,34 +849,7 @@ class OctopusIOGCoordinator(DataUpdateCoordinator):
                 # Manual SoC, no fresh request, already have a value — keep it
                 continue
 
-            target = calculate_iog_target_percent(
-                current_soc_percent=v["current_soc"],
-                desired_soc_percent=v["desired_soc"],
-                vehicle_battery_kwh=v["battery_kwh"],
-                registered_battery_kwh=registered_kwh,
-            )
-            calc = calculate_required_energy(
-                battery_kwh=v["battery_kwh"],
-                current_soc_percent=v["current_soc"],
-                desired_soc_percent=v["desired_soc"],
-                charging_loss_percent=v["charging_loss"],
-            )
-            charge_time = calculate_charging_time(
-                battery_kwh=v["battery_kwh"],
-                current_soc_percent=v["current_soc"],
-                desired_soc_percent=v["desired_soc"],
-                charger_power_kw=v["charger_power"],
-                charging_loss_percent=v["charging_loss"],
-                rate_limit_soc_percent=v["rate_limit_soc"],
-                rate_limit_power_kw=v["rate_limit_power"],
-            )
-            self._vehicle_calc[name] = {
-                "target": target,
-                "calc": calc,
-                "charge_time": charge_time,
-                "soc_used": v["current_soc"],
-                "soc_source": v["soc_source"],
-            }
+            self._compute_vehicle(v, registered_kwh)
 
         # Clear one-shot manual requests now they've been serviced
         self._manual_calc_requested.clear()
@@ -691,15 +860,25 @@ class OctopusIOGCoordinator(DataUpdateCoordinator):
             registered_kwh = self._registered_battery_kwh()
             vehicles = self._build_vehicle_list()
 
-            # Enforce single-vehicle-at-a-time before the state machine runs
-            self._enforce_single_plugged_in(vehicles)
+            # Enforce single-vehicle-at-a-time before the state machine runs. Not
+            # before the manual switches are restored: they would read as unplugged.
+            if self._entities_restored:
+                self._enforce_single_plugged_in(vehicles)
 
             # Compute would-be target + energy for every vehicle (continuous for
             # sensor SoC, on-request for manual SoC). This runs regardless of
             # plug state so the informational sensors are always populated.
             self._compute_vehicle_targets(vehicles, registered_kwh)
 
-            vehicle_to_action = self._tick_state_machine(vehicles)
+            # Write to Octopus only when the state machine says a plugged-in
+            # vehicle is due. Done before the summaries so they show the outcome.
+            written = False
+            if self._entities_restored:
+                vehicle_to_action = self._tick_state_machine(vehicles)
+                if vehicle_to_action is not None:
+                    written = await self._async_action_vehicle(
+                        vehicle_to_action, registered_kwh, dry_run
+                    )
 
             now = dt_util.utcnow()
             delay = timedelta(minutes=self._stabilisation_delay_minutes())
@@ -723,31 +902,20 @@ class OctopusIOGCoordinator(DataUpdateCoordinator):
                     "charge_time": calc_cache.get("charge_time"),
                 })
 
-            # Write to Octopus only when the state machine says a plugged-in
-            # vehicle has reached TARGET_SET. Uses the already-computed cache.
-            if vehicle_to_action is not None:
-                active = vehicle_to_action
-                cache = self._vehicle_calc.get(active["name"], {})
-                target_percent = cache.get("target")
-                calc_details = cache.get("calc")
-                if target_percent is not None:
-                    await self._async_write_iog_target(
-                        active["name"], target_percent, dry_run=dry_run
-                    )
-                    self._last_calculated_target = target_percent
-                    self._last_calculation = calc_details
-                    self._last_active_vehicle = active
-
             # `plugged_in` is tri-state — treat unknown as not-plugged for this
             # summary only; it must never drive the state machine.
             any_plugged_in = any(v["plugged_in"] is True for v in vehicles)
             if not any_plugged_in:
                 reason = "no_vehicle_plugged_in"
-            elif vehicle_to_action is not None:
+            elif written:
                 reason = "dry_run" if dry_run else "ok"
             else:
                 active_summary = next((v for v in vehicle_summaries if v["plugged_in"] is True), None)
                 reason = active_summary.get("session_state", "idle") if active_summary else "idle"
+                if active_summary and self._vehicle_states.get(
+                    active_summary["name"], {}
+                ).get("retry_at"):
+                    reason = "write_retrying"
 
             return {
                 "active_vehicle": self._last_active_vehicle,

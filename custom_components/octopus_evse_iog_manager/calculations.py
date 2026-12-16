@@ -14,6 +14,25 @@ PLUG_FALSY = frozenset(
 )
 
 
+LOCATION_HOME = frozenset({"home", "on", "true"})
+LOCATION_UNKNOWN = frozenset({"", "unknown", "unavailable", "none"})
+
+# The lowest charge target Octopus accepts (it was 10% until August 2026).
+MIN_IOG_TARGET_PERCENT = 5
+
+# Back-off between attempts to write the charge target: 1, 2, 4, 8, 16 and then
+# every 30 minutes.
+WRITE_RETRY_BASE_SECONDS = 60
+WRITE_RETRY_MAX_SECONDS = 1800
+
+
+def write_retry_delay_seconds(failures: int) -> int:
+    """Seconds to wait before the next attempt, after `failures` failed in a row."""
+    # The exponent is capped so a long outage can't build a huge integer.
+    exponent = min(max(failures, 1) - 1, 10)
+    return min(WRITE_RETRY_BASE_SECONDS * 2 ** exponent, WRITE_RETRY_MAX_SECONDS)
+
+
 def resolve_plug_state(state: str | None) -> bool | None:
     """
     Resolve a plug sensor's raw state string to True / False / None.
@@ -32,6 +51,33 @@ def resolve_plug_state(state: str | None) -> bool | None:
     if s in PLUG_FALSY:
         return False
     return None
+
+
+def resolve_at_home(state: str | None) -> bool | None:
+    """
+    Resolve a location entity's state to True (home) / False (away) / None.
+
+    Car integrations agree on "home" but not on the rest: "not_home", "away", a
+    zone's name, a town. So anything that is neither home nor unknown is away.
+    """
+    s = (state or "").strip().lower()
+    if s in LOCATION_UNKNOWN:
+        return None
+    return s in LOCATION_HOME
+
+
+def resolve_plugged_in_here(
+    plugged_in: bool | None, at_home: bool | None, session_done: bool
+) -> bool | None:
+    """
+    Combine "plugged in somewhere" with "at home" into "plugged in at home".
+
+    Once a session's target has been written only unplugging ends it, so that a
+    location which drifts or drops out can't cause it to be written again.
+    """
+    if not plugged_in or session_done:
+        return plugged_in
+    return at_home
 
 
 def calculate_charging_time(
@@ -191,7 +237,7 @@ def calculate_iog_target_percent(
 
     kwh_needed = (soc_delta / 100.0) * vehicle_battery_kwh
     target_percent = (kwh_needed / registered_battery_kwh) * 100.0
-    target_percent = max(10.0, min(100.0, target_percent))
+    target_percent = max(float(MIN_IOG_TARGET_PERCENT), min(100.0, target_percent))
 
     return int(target_percent)
 
