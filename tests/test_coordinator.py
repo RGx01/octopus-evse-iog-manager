@@ -736,3 +736,44 @@ class TestCarLeftPluggedIn:
         hass.set("sensor.A", "70")
         self.at(rig, "2026-01-02T06:00")
         assert rig.state() == "waiting"
+
+    def test_the_readme_example(self, coordinator_cls, hass):
+        """README, "When the target changes". 5 January 2026 is a Monday."""
+        hass.set(READY_BY, "06:00")
+        hass.set("sensor.A", "40")
+        hass.set("binary_sensor.A", "off")
+        _Clock.now = datetime(2026, 1, 5, 17, 0, tzinfo=timezone.utc)
+        rig = Rig(coordinator_cls, hass, [sensor_car()]).start()
+        rig.c.set_use_calendar("A", True)
+        rig.c.set_calendar_soc("A", "tuesday", 70)
+        rig.c.set_calendar_soc("A", "wednesday", 90)
+
+        hass.set("binary_sensor.A", "on")
+        self.at(rig, "2026-01-05T18:00")
+        self.at(rig, "2026-01-05T18:10")
+        assert hass.writes == [30]
+        hass.set("sensor.A", "70")
+        self.at(rig, "2026-01-06T06:00")
+        self.at(rig, "2026-01-06T06:10")
+        assert hass.writes == [30, 20]
+        hass.set("binary_sensor.A", "off")
+        hass.set("sensor.A", "50")
+        self.at(rig, "2026-01-06T08:00")
+        self.at(rig, "2026-01-06T17:59")
+        assert hass.writes == [30, 20]
+        hass.set("binary_sensor.A", "on")
+        self.at(rig, "2026-01-06T18:00")
+        self.at(rig, "2026-01-06T18:10")
+        assert hass.writes == [30, 20, 40]
+
+    def test_a_lone_car_with_no_plug_sensor(self, coordinator_cls, hass):
+        """Always counts as plugged in, so the ready-by time is what sets its target."""
+        hass.set(READY_BY, "06:00")
+        hass.set("sensor.A", "40")
+        rig = Rig(coordinator_cls, hass, [sensor_car(plug=False)], desired={"A": 80}).start()
+        rig.c.set_use_calendar("A", True)
+        rig.wait(minutes=11)
+        hass.set("sensor.A", "70")
+        self.at(rig, "2026-01-02T06:00")
+        self.at(rig, "2026-01-02T06:10")
+        assert hass.writes == [60, 30]

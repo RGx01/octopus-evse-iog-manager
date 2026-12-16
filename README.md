@@ -175,7 +175,7 @@ The lowest target Octopus accepts is 5%, so that is what is written for a vehicl
 already at its desired SoC.
 
 Once set, the target is left alone for the rest of that charging session. The exception is
-a car left plugged in with the [7-day calendar](#a-car-left-plugged-in) on, which is given a
+a car left plugged in with the [7-day calendar](#when-the-target-changes) on, which is given a
 new target each day.
 
 Session state is **persisted**, so restarts, upgrades and config reloads restore
@@ -222,21 +222,44 @@ If the car already has more than the day's SoC, the least Octopus accepts is wri
 The **Would-be Charge Target** sensor shows which day is in use, in its
 `desired_soc_source` attribute.
 
-### A car left plugged in
+### When the target changes
 
-With the calendar on, a car still plugged in when the ready-by time passes is given the next
-day's target, once, after the stabilisation delay. Nothing is rewritten during a charge, and
-changing the calendar doesn't alter a target already written: press **Recalculate** for that.
+With the calendar on, the target is set, after the stabilisation delay:
+
+- **when the car is plugged in**, for the day it will next be ready; and
+- **when the ready-by time passes with the car still plugged in**, for the following day.
+
+For example, with a ready-by time of 06:00 and a 10-minute delay:
+
+| When | What happens |
+|---|---|
+| Monday 18:00, plugged in | At 18:10 the target is set for **Tuesday** |
+| Tuesday 06:00, still plugged in | At 06:10 the target is set for **Wednesday** |
+| Tuesday 08:00, unplugged | Nothing is set while the car is away |
+| Tuesday 18:00, plugged in again | At 18:10 the target for **Wednesday** is worked out again, from the car's new SoC |
+
+Had the car been unplugged before 06:00 on Tuesday, nothing would have been set until it was
+plugged in again.
+
+A target is never rewritten during its charge, and changing the calendar doesn't alter one
+already written: press **Recalculate** for that.
+
+With the calendar off, the target is set only when the car is plugged in, or when you press
+**Recalculate**.
+
+### A car left plugged in
 
 The next day's target needs an up-to-date SoC, or it would ask for the same charge again:
 
-- **With a SoC sensor**, it waits until the reading has changed since the last target was
-  worked out. A car asleep, still showing the SoC from before its charge, is left alone
-  until it reports.
+- **With a SoC sensor**, if the last target asked for a charge, it waits until the reading
+  has changed since. A car asleep, still showing the SoC from before its charge, is left
+  alone until it reports, and its target is then set after the delay.
 - **Without a SoC sensor**, there is no daily target, as **EV SoC at Plug in** is out of
   date after the first charge. Enter the new SoC and press **Recalculate**.
 
-With the calendar off, the target is written once when the car is plugged in, as before.
+A lone vehicle with no plug sensor always counts as plugged in, so plugging it in isn't
+noticed. With a SoC sensor and the calendar on, its target is set after each ready-by time;
+otherwise only **Recalculate** sets a new one.
 
 ### A different ready-by time for some days
 
