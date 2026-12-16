@@ -6,6 +6,7 @@ import logging
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant, ServiceCall
 from homeassistant.helpers import device_registry as dr
+from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.storage import Store
 
 from .const import CONF_VEHICLE_NAME, CONF_VEHICLES, DOMAIN, SERVICE_RECALCULATE
@@ -40,6 +41,20 @@ def _cleanup_orphaned_devices(hass: HomeAssistant, entry: ConfigEntry) -> None:
                 break
 
 
+def _remove_desired_soc_mode(hass: HomeAssistant, entry: ConfigEntry) -> None:
+    """
+    Remove the Desired SoC Mode dropdown, which only 1.5.0-b3 had.
+
+    The Calendar SoC switch replaced it, but Home Assistant keeps an entity that is
+    no longer provided, as unavailable, until someone deletes it.
+    """
+    registry = er.async_get(hass)
+    for entity in er.async_entries_for_config_entry(registry, entry.entry_id):
+        if entity.unique_id.startswith(f"{entry.entry_id}_desired_soc_mode_select_"):
+            _LOGGER.info("Removing %s, replaced by the Calendar SoC switch", entity.entity_id)
+            registry.async_remove(entity.entity_id)
+
+
 async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     hass.data.setdefault(DOMAIN, {})
 
@@ -60,6 +75,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
 
     # Clean up devices for any vehicles removed since last setup
     _cleanup_orphaned_devices(hass, entry)
+    _remove_desired_soc_mode(hass, entry)
 
     async def handle_recalculate(call: ServiceCall) -> None:
         """Force recalculation for all vehicles currently in TARGET_SET."""
