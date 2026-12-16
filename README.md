@@ -127,9 +127,9 @@ If you enable or disable one of them yourself, that choice is respected.
 
 | Entity | Purpose |
 |---|---|
-| `number.…_desired_soc` | Target charge level you want, when the mode is **Flat** |
-| `select.…_desired_soc_mode` | **Flat**, or **7-day calendar**. See [The 7-day calendar](#the-7-day-calendar) |
-| `number.…_calendar_soc_monday` … `_sunday` | Target charge level for each day, when the mode is **7-day calendar** |
+| `number.…_desired_soc` | Target charge level you want, when **Calendar SoC** is off |
+| `switch.…_calendar_soc` | On to use a target charge level for each day instead. See [The 7-day calendar](#the-7-day-calendar) |
+| `number.…_calendar_soc_1_monday` … `_7_sunday` | Target charge level for each day, when **Calendar SoC** is on |
 | `number.…_manual_soc` | **EV SoC at Plug in** — the SoC to use for vehicles with no SoC sensor (disabled if a sensor is configured) |
 | `switch.…_manual_plugged_in` | Says the vehicle is plugged in at home, whatever its sensors say (disabled for a lone vehicle with no plug sensor). See [The Manual Plugged In switch](#the-manual-plugged-in-switch) |
 | `button.…_recalculate` | Recalculate and (if applicable) write the target |
@@ -204,11 +204,11 @@ them even with nothing plugged in.
 
 ## The 7-day calendar
 
-Each vehicle has a **Desired SoC Mode**:
+Each vehicle has a **Calendar SoC** switch:
 
-- **Flat** (the default) uses **Desired SoC** for every charge.
-- **7-day calendar** uses the **Calendar SoC** of one day, Monday to Sunday. The week
-  repeats until you change it, and every day starts at 100%.
+- **Off** (the default): **Desired SoC** is used for every charge.
+- **On**: the desired SoC is that of one day, from **Calendar SoC 1 Monday** to **Calendar
+  SoC 7 Sunday**. The week repeats until you change it, and every day starts at 100%.
 
 **The day is the one the charge is for, not the one you plug in on.** It is the day of
 Octopus's next ready-by time. Plugged in on Monday evening to be ready at 06:00, the car
@@ -221,24 +221,6 @@ As with the flat value, the target is written once per session. A car left plugg
 several days keeps the target for the first, and changing the calendar doesn't alter one
 already written. Press **Recalculate** for either. The **Would-be Charge Target** sensor
 shows which day is in use, in its `desired_soc_source` attribute.
-
-The device page lists the days alphabetically. To have them in order, add this card to a
-dashboard, with your vehicle's name in place of `my_ev`:
-
-```yaml
-type: entities
-title: Desired SoC
-entities:
-  - select.iog_my_ev_desired_soc_mode
-  - number.iog_my_ev_desired_soc
-  - number.iog_my_ev_calendar_soc_monday
-  - number.iog_my_ev_calendar_soc_tuesday
-  - number.iog_my_ev_calendar_soc_wednesday
-  - number.iog_my_ev_calendar_soc_thursday
-  - number.iog_my_ev_calendar_soc_friday
-  - number.iog_my_ev_calendar_soc_saturday
-  - number.iog_my_ev_calendar_soc_sunday
-```
 
 ## The Manual Plugged In switch
 

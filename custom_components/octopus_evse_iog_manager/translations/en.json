@@ -144,15 +144,5 @@
       "name": "Recalculate",
       "description": "Force an immediate recalculation of the IOG charge target for all vehicles currently locked in (target already set), resetting them to the waiting state."
     }
-  },
-  "entity": {
-    "select": {
-      "desired_soc_mode": {
-        "state": {
-          "flat": "Flat",
-          "calendar": "7-day calendar"
-        }
-      }
-    }
   }
 }

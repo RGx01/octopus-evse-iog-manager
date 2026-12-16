@@ -7,6 +7,9 @@ Per vehicle:
 On means plugged in at home, whatever the vehicle's own sensors say: for one with
 no plug sensor, or one asleep that hasn't reported being plugged in. The
 coordinator turns it off when it no longer holds. Persists across restarts.
+
+  switch.iog_<name>_calendar_soc — on to take the desired SoC from the 7-day
+  calendar, off to use the one flat value. Persists across restarts.
 """
 from __future__ import annotations
 
@@ -42,7 +45,7 @@ async def async_setup_entry(
     vehicles = entry.data.get(CONF_VEHICLES, [])
     single_vehicle = len(vehicles) <= 1
 
-    entities: list[IOGPluggedInSwitch] = []
+    entities: list[SwitchEntity] = []
     for vcfg in vehicles:
         name = vcfg.get(CONF_VEHICLE_NAME, "EV")
         slug = vehicle_slug(name)
@@ -54,6 +57,7 @@ async def async_setup_entry(
         entities.append(
             IOGPluggedInSwitch(coordinator, vcfg, entry.entry_id, single_vehicle)
         )
+        entities.append(IOGCalendarSocSwitch(coordinator, name, entry.entry_id))
     async_add_entities(entities)
 
 
@@ -138,4 +142,38 @@ class IOGPluggedInSwitch(SwitchEntity, RestoreEntity):
     async def async_turn_off(self, **kwargs) -> None:
         self._is_on = False
         self._coordinator.set_manual_plugged_in(self._vehicle_name, False)
+        self.async_write_ha_state()
+
+
+class IOGCalendarSocSwitch(SwitchEntity, RestoreEntity):
+    """On: desired SoC from the 7-day calendar. Off: the one flat value."""
+
+    _attr_icon = "mdi:calendar-sync"
+    _attr_has_entity_name = True
+    _attr_name = "Calendar SoC"
+    _attr_is_on = False
+
+    def __init__(
+        self, coordinator: OctopusIOGCoordinator, vehicle_name: str, entry_id: str
+    ) -> None:
+        self._coordinator = coordinator
+        self._vehicle_name = vehicle_name
+        self._attr_unique_id = f"{entry_id}_calendar_soc_{vehicle_slug(vehicle_name)}"
+        self._attr_device_info = vehicle_device_info(entry_id, vehicle_name)
+
+    async def async_added_to_hass(self) -> None:
+        await super().async_added_to_hass()
+        last = await self.async_get_last_state()
+        self._set(last is not None and last.state == "on")
+
+    def _set(self, value: bool) -> None:
+        self._attr_is_on = value
+        self._coordinator.set_use_calendar(self._vehicle_name, value)
+
+    async def async_turn_on(self, **kwargs) -> None:
+        self._set(True)
+        self.async_write_ha_state()
+
+    async def async_turn_off(self, **kwargs) -> None:
+        self._set(False)
         self.async_write_ha_state()

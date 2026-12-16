@@ -35,11 +35,6 @@ IOG_TARGET_SOC_ENTITY = "number.octopus_energy_intelligent_charge_target"
 IOG_READY_BY_ENTITY_PREFIX = "select.octopus_energy_"
 IOG_READY_BY_ENTITY_SUFFIX = "_intelligent_target_time"
 
-# Where a vehicle's desired SoC comes from
-MODE_FLAT = "flat"
-MODE_CALENDAR = "calendar"
-DESIRED_SOC_MODES = (MODE_FLAT, MODE_CALENDAR)
-
 # Default values
 DEFAULT_CHARGING_LOSS_PERCENT = 10.0
 DEFAULT_DESIRED_SOC_PERCENT = 100.0

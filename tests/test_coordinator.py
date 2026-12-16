@@ -598,7 +598,7 @@ class TestCalendar:
         hass.set(READY_BY, "06:00")
         for day, soc in (("thursday", 50), ("friday", 70), ("saturday", 90)):
             plugged_in.c.set_calendar_soc("A", day, soc)
-        plugged_in.c.set_desired_soc_mode("A", "calendar")
+        plugged_in.c.set_use_calendar("A", True)
         return plugged_in
 
     def test_evening_plug_in_uses_tomorrow(self, rig, hass):
@@ -607,7 +607,7 @@ class TestCalendar:
         assert data["vehicle_summaries"][0]["desired_soc_source"] == "friday"
 
     def test_flat_ignores_the_calendar(self, rig, hass):
-        rig.c.set_desired_soc_mode("A", "flat")
+        rig.c.set_use_calendar("A", False)
         rig.wait(minutes=11)
         assert hass.writes == [40]
 

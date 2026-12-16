@@ -103,8 +103,6 @@ from .const import (
     IOG_TARGET_ENTITY_PREFIX,
     IOG_TARGET_ENTITY_SUFFIX,
     IOG_TARGET_SOC_ENTITY,
-    MODE_CALENDAR,
-    MODE_FLAT,
     SCAN_INTERVAL_SECONDS,
     SIGNAL_MANUAL_PLUG_UPDATED,
     STATE_IDLE,
@@ -168,7 +166,7 @@ class OctopusIOGCoordinator(DataUpdateCoordinator):
 
         # User-settable values, seeded with defaults then overwritten by entities
         self._desired_soc: dict[str, float] = {n: DEFAULT_DESIRED_SOC_PERCENT for n in names}
-        self._desired_soc_mode: dict[str, str] = {n: MODE_FLAT for n in names}
+        self._use_calendar: dict[str, bool] = {n: False for n in names}
         self._calendar_soc: dict[str, dict[str, float]] = {n: {} for n in names}
         self._manual_soc: dict[str, float] = {n: DEFAULT_MANUAL_SOC_PERCENT for n in names}
         self._manual_plugged_in: dict[str, bool] = {n: False for n in names}
@@ -283,9 +281,9 @@ class OctopusIOGCoordinator(DataUpdateCoordinator):
         self._desired_soc[vehicle_name] = value
         _LOGGER.debug("Desired SoC for '%s' set to %.0f%%", vehicle_name, value)
 
-    def set_desired_soc_mode(self, vehicle_name: str, mode: str) -> None:
-        self._desired_soc_mode[vehicle_name] = mode
-        _LOGGER.debug("Desired SoC mode for '%s' set to %s", vehicle_name, mode)
+    def set_use_calendar(self, vehicle_name: str, value: bool) -> None:
+        self._use_calendar[vehicle_name] = value
+        _LOGGER.debug("Calendar SoC for '%s' turned %s", vehicle_name, "on" if value else "off")
 
     def set_calendar_soc(self, vehicle_name: str, day: str, value: float) -> None:
         self._calendar_soc.setdefault(vehicle_name, {})[day] = value
@@ -426,11 +424,11 @@ class OctopusIOGCoordinator(DataUpdateCoordinator):
 
     def _resolve_desired_soc(self, vehicle_name: str) -> tuple[float, str]:
         """Return (desired SoC, source), where source is 'flat' or a weekday."""
-        if self._desired_soc_mode.get(vehicle_name) == MODE_CALENDAR:
+        if self._use_calendar.get(vehicle_name):
             day = next_ready_day(dt_util.now(), self._ready_by())
             days = self._calendar_soc.get(vehicle_name, {})
             return days.get(day, DEFAULT_DESIRED_SOC_PERCENT), day
-        return self._desired_soc.get(vehicle_name, DEFAULT_DESIRED_SOC_PERCENT), MODE_FLAT
+        return self._desired_soc.get(vehicle_name, DEFAULT_DESIRED_SOC_PERCENT), "flat"
 
     def _resolve_soc(self, vehicle_name: str) -> tuple[float | None, str]:
         """
