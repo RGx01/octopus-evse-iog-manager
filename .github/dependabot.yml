@@ -1,0 +1,14 @@
+version: 2
+updates:
+  # The actions the workflows use, pinned to commits (a tag can be moved; a commit cannot).
+  # Dependabot keeps the pins current. The integration itself has no dependencies.
+  - package-ecosystem: "github-actions"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+    commit-message:
+      prefix: "ci"
+    groups:
+      actions:
+        patterns:
+          - "*"

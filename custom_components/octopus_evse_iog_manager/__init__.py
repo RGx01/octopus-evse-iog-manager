@@ -6,15 +6,16 @@ import logging
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant, ServiceCall
 from homeassistant.helpers import device_registry as dr
+from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.storage import Store
 
 from .const import CONF_VEHICLE_NAME, CONF_VEHICLES, DOMAIN, SERVICE_RECALCULATE
 from .coordinator import STORAGE_VERSION, OctopusIOGCoordinator
-from .entity import vehicle_slug
+from .entity import charger_identifier, vehicle_slug
 
 _LOGGER = logging.getLogger(__name__)
 
-PLATFORMS = ["sensor", "number", "button", "switch"]
+PLATFORMS = ["binary_sensor", "sensor", "number", "button", "switch"]
 
 
 def _cleanup_orphaned_devices(hass: HomeAssistant, entry: ConfigEntry) -> None:
@@ -30,7 +31,7 @@ def _cleanup_orphaned_devices(hass: HomeAssistant, entry: ConfigEntry) -> None:
     valid_identifiers = {
         f"{entry.entry_id}_{vehicle_slug(v.get(CONF_VEHICLE_NAME, 'EV'))}"
         for v in entry.data.get(CONF_VEHICLES, [])
-    }
+    } | {charger_identifier(entry.entry_id)}
 
     for device in dr.async_entries_for_config_entry(device_registry, entry.entry_id):
         for domain, identifier in device.identifiers:
@@ -38,6 +39,20 @@ def _cleanup_orphaned_devices(hass: HomeAssistant, entry: ConfigEntry) -> None:
                 _LOGGER.info("Removing orphaned vehicle device: %s", device.name)
                 device_registry.async_remove_device(device.id)
                 break
+
+
+def _remove_desired_soc_mode(hass: HomeAssistant, entry: ConfigEntry) -> None:
+    """
+    Remove the Desired SoC Mode dropdown, which only 1.5.0-b3 had.
+
+    The Calendar SoC switch replaced it, but Home Assistant keeps an entity that is
+    no longer provided, as unavailable, until someone deletes it.
+    """
+    registry = er.async_get(hass)
+    for entity in er.async_entries_for_config_entry(registry, entry.entry_id):
+        if entity.unique_id.startswith(f"{entry.entry_id}_desired_soc_mode_select_"):
+            _LOGGER.info("Removing %s, replaced by the Calendar SoC switch", entity.entity_id)
+            registry.async_remove(entity.entity_id)
 
 
 async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
@@ -54,8 +69,13 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
 
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
 
+    # The number and switch entities have now restored the user's saved values,
+    # so the state machine may run. Until here it would act on the defaults.
+    coordinator.async_entities_restored()
+
     # Clean up devices for any vehicles removed since last setup
     _cleanup_orphaned_devices(hass, entry)
+    _remove_desired_soc_mode(hass, entry)
 
     async def handle_recalculate(call: ServiceCall) -> None:
         """Force recalculation for all vehicles currently in TARGET_SET."""

@@ -17,6 +17,7 @@ from .const import (
     CONF_VEHICLE_MAX_CHARGER_POWER_KW,
     CONF_VEHICLE_BATTERY_KWH,
     CONF_VEHICLE_CHARGING_LOSS_PERCENT,
+    CONF_VEHICLE_LOCATION_SENSOR,
     CONF_VEHICLE_NAME,
     CONF_VEHICLE_PLUG_SENSOR,
     CONF_VEHICLE_RATE_LIMIT_POWER_KW,
@@ -117,6 +118,17 @@ def _build_vehicle_schema(defaults: dict = {}) -> vol.Schema:
         )
     ] = selector.EntitySelector(
         selector.EntitySelectorConfig(domain=["binary_sensor", "input_boolean", "switch"])
+    )
+
+    schema[
+        vol.Optional(
+            CONF_VEHICLE_LOCATION_SENSOR,
+            description={"suggested_value": defaults.get(CONF_VEHICLE_LOCATION_SENSOR)},
+        )
+    ] = selector.EntitySelector(
+        selector.EntitySelectorConfig(
+            domain=["device_tracker", "sensor", "binary_sensor", "input_boolean"]
+        )
     )
 
     return vol.Schema(schema)

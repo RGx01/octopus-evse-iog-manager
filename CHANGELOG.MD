@@ -5,6 +5,84 @@ All notable changes to this project are documented here.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.5.0] - Unreleased
+
+### Added
+- **A location sensor for each vehicle (optional).** A car plugged in away from home
+  took over from the one charging at home, whose session was dropped, and its own
+  target was written to the home charger. With a location sensor a car counts as
+  plugged in only at home. `home` is home, unknown is waited for, and anything else is
+  away. Set it in **Configure → Edit an existing vehicle**. **Session State** shows how it is
+  being read, in its `location` attribute.
+- **Manual Plugged In now works for a car with a plug sensor**, for one that is asleep
+  and hasn't reported being plugged in. It overrides the car's plug and location
+  sensors, and turns itself off when the car is unplugged, leaves, or another vehicle
+  is plugged in.
+
+- **A 7-day desired SoC calendar.** Each vehicle has a new **Calendar SoC** switch. Off, the
+  one flat Desired SoC is used, as before. On, there is one for each day of the week, all
+  100% to start with. The day used is the one the car will be ready on, from Octopus's
+  ready-by time, not the one it is plugged in on. A car left plugged in is given the next
+  day's target after each ready-by time, if it has a SoC sensor that has changed since.
+- **A Charger device, describing whichever car is plugged in**, so automations needn't know
+  your cars by name: EV Connected, Connected EV, EV SoC, EV Desired SoC, Charge Target,
+  Charge Target Set, Would-be Charge Target, EV Energy Required, EV Estimated Charging Time
+  and Wait Timer. The README shows how to set the charge target from your own automation.
+- **A Desired SoC In Use sensor** for each car, with the flat value or the calendar's, so automations and
+  dashboards have one thing to read whichever is on.
+- The README describes what happens when a car goes offline, and what can't be protected against.
+- The README warns that after smart charge is switched off with the car plugged in, the
+  car must be disconnected for at least a minute.
+
+### Fixed
+- **A failed write is now retried.** The session was marked `target_set` before the
+  write, so if Octopus refused it the target was never set and the car looked done.
+  A vehicle now reaches `target_set` only once the write succeeds. Until then it is
+  retried after 1, 2, 4, 8 and 16 minutes, then every 30, while the vehicle stays
+  plugged in. This covers Octopus's internal error `KT-CT-4374`, a timeout, and the
+  charge target entity being missing or unavailable. **IOG Manager Status** shows
+  `write_retrying` meanwhile.
+- **A vehicle without a SoC sensor could be given a stale target.** Plugging in
+  without pressing Recalculate wrote a target worked out earlier, often from the 50%
+  and 100% defaults. The target is now always worked out at the moment it is written.
+- **Recalculate wrote nothing after a dry run** when the target came out the same,
+  because the dry run had been recorded as a real write. Recalculate now always
+  writes, including when the target has since been changed in the Octopus app.
+- **A restart or config change during the wait could write a target for 100%**,
+  before your Desired SoC had been restored. Nothing is written until it has.
+- **A restart reset the session of a vehicle using the Manual Plugged In switch**, so
+  its target was written again. 1.4.1 fixed this only for vehicles with a plug sensor.
+- **An earlier car could take over from the latest one** after a restart, or after its
+  plug sensor dropped out and came back, when both reported being plugged in.
+- **A car coming back online could have its target rewritten part-way through a charge**, if it
+  said it was unplugged before it said it was plugged in. An unplug that follows a dropout now
+  counts only once it has lasted for the stabilisation delay.
+- **Another car could take over when the charging car went offline**, if it still said it was
+  plugged in from earlier. Now it has to be plugged in later than the charging car.
+- **Manual Plugged In turned itself straight off** if another vehicle's sensor said that one had
+  been plugged in more recently. Turning it on now counts as the latest plug-in.
+
+### Changed
+- **IOG Calculated Charge Target is now Charge Target, on the Charger device**, with the same
+  entity ID. It survives a restart, its attributes follow the car's SoC, and it is no longer
+  cleared when another car is unplugged. IOG Manager Status moves there too.
+- **A SoC sensor that is unavailable no longer blocks the write.** The last SoC it gave
+  is used, and is remembered across a restart. A car asleep at home hasn't used any.
+- **Recalculate is available for every vehicle.** It was disabled where a plug sensor
+  drives the write, leaving no way to have the target worked out again.
+- **Manual Plugged In turns off when another vehicle is plugged in**, including one
+  detected by its plug sensor. Before, only another switch did that.
+- **The charge target is rounded up to a whole number**, not down, so the car is never asked for
+  less than it needs: 30.2% is now sent as 31%, not 30%.
+- **The lowest charge target is now 5%**, down from 10%, as Octopus now accepts it.
+  Octopus Energy integrations from before August 2026 still refuse less than 10%; with
+  one of those, 10% is written.
+
+### Internal
+- Tests now cover the coordinator's state machine and its writes, with Home Assistant
+  stubbed so the suite still needs only pytest.
+- Pushing a tag now publishes it: `vX.Y.Z-bN` as a pre-release, `vX.Y.Z` as a release.
+
 ## [1.4.4] - 2026-07-17
 
 Two bugs reported by [@reedy](https://github.com/reedy), both introduced by
@@ -252,6 +330,7 @@ First public release.
 - Home Assistant 2026.3 or newer.
 - The Octopus Energy integration on an active Intelligent Go tariff.
 
+[1.5.0]: https://github.com/RGx01/octopus-evse-iog-manager/releases/tag/v1.5.0
 [1.4.4]: https://github.com/RGx01/octopus-evse-iog-manager/releases/tag/v1.4.4
 [1.4.3]: https://github.com/RGx01/octopus-evse-iog-manager/releases/tag/v1.4.3
 [1.4.2]: https://github.com/RGx01/octopus-evse-iog-manager/releases/tag/v1.4.2

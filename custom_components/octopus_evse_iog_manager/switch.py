@@ -4,9 +4,12 @@ Switch platform for Octopus EVSE IOG Manager.
 Per vehicle:
   switch.iog_plugged_in_<name> — manual plug override.
 
-Only relevant when the vehicle has no plug sensor configured; if a plug
-sensor IS configured it takes precedence and this switch is ignored by the
-coordinator (but still shown for visibility). Persists across restarts.
+On means plugged in at home, whatever the vehicle's own sensors say: for one with
+no plug sensor, or one asleep that hasn't reported being plugged in. The
+coordinator turns it off when it no longer holds. Persists across restarts.
+
+  switch.iog_<name>_calendar_soc — on to take the desired SoC from the 7-day
+  calendar, off to use the one flat value. Persists across restarts.
 """
 from __future__ import annotations
 
@@ -42,18 +45,19 @@ async def async_setup_entry(
     vehicles = entry.data.get(CONF_VEHICLES, [])
     single_vehicle = len(vehicles) <= 1
 
-    entities: list[IOGPluggedInSwitch] = []
+    entities: list[SwitchEntity] = []
     for vcfg in vehicles:
         name = vcfg.get(CONF_VEHICLE_NAME, "EV")
         slug = vehicle_slug(name)
-        # Needed only when there is more than one vehicle and no plug sensor.
-        enabled = not single_vehicle and not vcfg.get(CONF_VEHICLE_PLUG_SENSOR)
+        # A lone vehicle with no plug sensor always counts as plugged in.
+        enabled = not single_vehicle or bool(vcfg.get(CONF_VEHICLE_PLUG_SENSOR))
         async_apply_enabled_rule(
             hass, "switch", f"{entry.entry_id}_plugged_in_{slug}", enabled
         )
         entities.append(
             IOGPluggedInSwitch(coordinator, vcfg, entry.entry_id, single_vehicle)
         )
+        entities.append(IOGCalendarSocSwitch(coordinator, name, entry.entry_id))
     async_add_entities(entities)
 
 
@@ -79,10 +83,9 @@ class IOGPluggedInSwitch(SwitchEntity, RestoreEntity):
         self._attr_name = "Manual Plugged In"
         self._attr_device_info = vehicle_device_info(entry_id, self._vehicle_name)
 
-        # Only relevant with 2+ vehicles and no plug sensor. With one vehicle
-        # there is nothing to disambiguate (it's treated as always plugged in);
-        # with a plug sensor the sensor wins.
-        if self._has_plug_sensor or single_vehicle:
+        # Nothing to override: a lone vehicle with no plug sensor is treated as
+        # always plugged in.
+        if single_vehicle and not self._has_plug_sensor:
             self._attr_entity_registry_enabled_default = False
 
     async def async_added_to_hass(self) -> None:
@@ -117,13 +120,16 @@ class IOGPluggedInSwitch(SwitchEntity, RestoreEntity):
 
     @property
     def extra_state_attributes(self) -> dict[str, Any]:
-        if self._single_vehicle:
+        if self._has_plug_sensor:
+            note = (
+                "Set ON if this vehicle is plugged in at home but hasn't reported it. "
+                "Turns itself off when the vehicle is unplugged or leaves."
+            )
+        elif self._single_vehicle:
             note = (
                 "Not needed — only one vehicle is configured, so it is treated as "
                 "always plugged in. Add a second vehicle to use this switch."
             )
-        elif self._has_plug_sensor:
-            note = "Ignored — a plug sensor is configured for this vehicle."
         else:
             note = "Set ON when this vehicle is plugged in (no plug sensor configured)."
         return {"note": note}
@@ -136,4 +142,38 @@ class IOGPluggedInSwitch(SwitchEntity, RestoreEntity):
     async def async_turn_off(self, **kwargs) -> None:
         self._is_on = False
         self._coordinator.set_manual_plugged_in(self._vehicle_name, False)
+        self.async_write_ha_state()
+
+
+class IOGCalendarSocSwitch(SwitchEntity, RestoreEntity):
+    """On: desired SoC from the 7-day calendar. Off: the one flat value."""
+
+    _attr_icon = "mdi:calendar-sync"
+    _attr_has_entity_name = True
+    _attr_name = "Calendar SoC"
+    _attr_is_on = False
+
+    def __init__(
+        self, coordinator: OctopusIOGCoordinator, vehicle_name: str, entry_id: str
+    ) -> None:
+        self._coordinator = coordinator
+        self._vehicle_name = vehicle_name
+        self._attr_unique_id = f"{entry_id}_calendar_soc_{vehicle_slug(vehicle_name)}"
+        self._attr_device_info = vehicle_device_info(entry_id, vehicle_name)
+
+    async def async_added_to_hass(self) -> None:
+        await super().async_added_to_hass()
+        last = await self.async_get_last_state()
+        self._set(last is not None and last.state == "on")
+
+    def _set(self, value: bool) -> None:
+        self._attr_is_on = value
+        self._coordinator.set_use_calendar(self._vehicle_name, value)
+
+    async def async_turn_on(self, **kwargs) -> None:
+        self._set(True)
+        self.async_write_ha_state()
+
+    async def async_turn_off(self, **kwargs) -> None:
+        self._set(False)
         self.async_write_ha_state()

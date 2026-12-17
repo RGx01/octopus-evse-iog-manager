@@ -14,6 +14,7 @@ CONF_VEHICLE_NAME = "vehicle_name"
 CONF_VEHICLE_BATTERY_KWH = "vehicle_battery_kwh"
 CONF_VEHICLE_SOC_SENSOR = "vehicle_soc_sensor"
 CONF_VEHICLE_PLUG_SENSOR = "vehicle_plug_sensor"
+CONF_VEHICLE_LOCATION_SENSOR = "vehicle_location_sensor"
 CONF_VEHICLE_CHARGING_LOSS_PERCENT = "vehicle_charging_loss_percent"
 CONF_VEHICLE_RATE_LIMIT_SOC_PERCENT = "vehicle_rate_limit_soc_percent"
 CONF_VEHICLE_RATE_LIMIT_POWER_KW = "vehicle_rate_limit_power_kw"
@@ -28,6 +29,11 @@ IOG_TARGET_ENTITY_SUFFIX = "_intelligent_charge_target"
 
 # Fallback exact name (older/simple setups without the account segment).
 IOG_TARGET_SOC_ENTITY = "number.octopus_energy_intelligent_charge_target"
+
+# The ready-by time is on the same Octopus device, so its entity id differs from
+# the charge target's only in these parts.
+IOG_READY_BY_ENTITY_PREFIX = "select.octopus_energy_"
+IOG_READY_BY_ENTITY_SUFFIX = "_intelligent_target_time"
 
 # Default values
 DEFAULT_CHARGING_LOSS_PERCENT = 10.0

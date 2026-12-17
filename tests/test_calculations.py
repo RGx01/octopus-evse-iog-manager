@@ -4,6 +4,10 @@ Unit tests for octopus_evse_iog_manager calculations.
 These are pure unit tests — no Home Assistant install required. See conftest.py
 for why the module is loaded by path rather than imported as a package.
 """
+from datetime import datetime
+
+import pytest
+
 from conftest import calculations
 
 calculate_charging_time = calculations.calculate_charging_time
@@ -38,7 +42,7 @@ class TestCalculateIOGTargetPercent:
     Formula under test (matches the proven reference Jinja template):
         kwh_needed  = (desired% - current%) / 100 × vehicle_battery_kwh
         iog_target% = kwh_needed / registered_battery_kwh × 100
-    Truncated to int (not rounded), clamped to [10, 100].
+    Rounded up to an int, clamped to [5, 100].
     """
 
     def test_same_vehicle_as_registered_full_charge(self):
@@ -64,14 +68,32 @@ class TestCalculateIOGTargetPercent:
     def test_smaller_vehicle_scaled_down(self):
         # Corsa (50kWh) plugged in, registered vehicle is Ariya (87kWh)
         # kwh_needed = 40% of 50 = 20 kWh
-        # target = 20 / 87 * 100 = 22.99 -> truncates to 22
+        # target = 20 / 87 * 100 = 22.99 -> 23
         target = calculate_iog_target_percent(
             current_soc_percent=40,
             desired_soc_percent=80,
             vehicle_battery_kwh=50,
             registered_battery_kwh=87,
         )
-        assert target == 22
+        assert target == 23
+
+    @pytest.mark.parametrize(
+        ("current", "desired", "battery", "registered", "expected"),
+        [
+            (40, 80, 64, 85, 31),      # 30.12
+            (39.5, 80, 50, 50, 41),    # 40.5, from a SoC sensor with decimals
+            (93, 100, 64, 85, 6),      # 5.27, just over the least accepted
+            (0.5, 100, 85, 85, 100),   # 99.5
+        ],
+    )
+    def test_a_fraction_is_rounded_up(self, current, desired, battery, registered, expected):
+        assert calculate_iog_target_percent(current, desired, battery, registered) == expected
+
+    @pytest.mark.parametrize("battery", [50, 58.1, 63.7, 77.4, 87])
+    def test_a_whole_number_stays_as_it_is(self, battery):
+        """Float error must add or lose nothing: 0.55 x 100 is 55.00000000000001."""
+        for delta in range(5, 101):
+            assert calculate_iog_target_percent(100 - delta, 100, battery, battery) == delta
 
     def test_larger_vehicle_scaled_up(self):
         # Plugged-in vehicle bigger than registered — target can exceed
@@ -92,16 +114,16 @@ class TestCalculateIOGTargetPercent:
             vehicle_battery_kwh=60,
             registered_battery_kwh=87,
         )
-        assert target == 10  # clamped to minimum
+        assert target == 5  # clamped to minimum
 
-    def test_clamped_to_minimum_10(self):
+    def test_clamped_to_minimum_5(self):
         target = calculate_iog_target_percent(
             current_soc_percent=99,
             desired_soc_percent=100,
             vehicle_battery_kwh=10,
             registered_battery_kwh=200,
         )
-        assert target == 10
+        assert target == 5
 
     def test_clamped_to_maximum_100(self):
         target = calculate_iog_target_percent(
@@ -183,3 +205,45 @@ class TestChargingTime:
         no_loss = calculate_charging_time(50, 0, 100, 7, 0, 100, 0)
         with_loss = calculate_charging_time(50, 0, 100, 7, 10, 100, 0)
         assert with_loss["total_hours"] > no_loss["total_hours"]
+
+
+class TestWriteRetryDelay:
+    def test_doubles_up_to_thirty_minutes(self):
+        delays = [calculations.write_retry_delay_seconds(n) for n in range(1, 8)]
+        assert delays == [60, 120, 240, 480, 960, 1800, 1800]
+
+    def test_a_long_outage_stays_at_the_cap(self):
+        assert calculations.write_retry_delay_seconds(100_000) == 1800
+
+
+class TestNextReadyDay:
+    """5 January 2026 is a Monday."""
+
+    @pytest.mark.parametrize(
+        ("now", "ready_by", "day"),
+        [
+            ("2026-01-05T18:00", "06:00", "tuesday"),
+            ("2026-01-06T02:00", "06:00", "tuesday"),
+            ("2026-01-06T05:59", "06:00", "tuesday"),
+            ("2026-01-06T06:00", "06:00", "wednesday"),
+            ("2026-01-06T09:00", "11:00:00", "tuesday"),
+            ("2026-01-04T22:00", "06:00", "monday"),
+            ("2026-01-06T09:00", "unavailable", "tuesday"),
+            ("2026-01-06T18:00", None, "wednesday"),
+        ],
+    )
+    def test_day(self, now, ready_by, day):
+        ready = calculations.parse_ready_by(ready_by)
+        date = calculations.next_ready_day(datetime.fromisoformat(now), ready)
+        assert calculations.WEEKDAYS[date.weekday()] == day
+
+
+class TestReadyByNames:
+    def test_read_as_expected_once_spaces_are_collapsed(self):
+        names = [" ".join(calculations.ready_by_name(d).split()) for d in calculations.WEEKDAYS]
+        assert names[0] == "Ready by Monday"
+        assert names[-1] == "Ready by Sunday"
+
+    def test_sort_into_weekday_order(self):
+        names = [calculations.ready_by_name(d) for d in calculations.WEEKDAYS]
+        assert sorted(names) == names
