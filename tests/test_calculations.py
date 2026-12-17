@@ -42,7 +42,7 @@ class TestCalculateIOGTargetPercent:
     Formula under test (matches the proven reference Jinja template):
         kwh_needed  = (desired% - current%) / 100 × vehicle_battery_kwh
         iog_target% = kwh_needed / registered_battery_kwh × 100
-    Truncated to int (not rounded), clamped to [5, 100].
+    Rounded up to an int, clamped to [5, 100].
     """
 
     def test_same_vehicle_as_registered_full_charge(self):
@@ -68,14 +68,32 @@ class TestCalculateIOGTargetPercent:
     def test_smaller_vehicle_scaled_down(self):
         # Corsa (50kWh) plugged in, registered vehicle is Ariya (87kWh)
         # kwh_needed = 40% of 50 = 20 kWh
-        # target = 20 / 87 * 100 = 22.99 -> truncates to 22
+        # target = 20 / 87 * 100 = 22.99 -> 23
         target = calculate_iog_target_percent(
             current_soc_percent=40,
             desired_soc_percent=80,
             vehicle_battery_kwh=50,
             registered_battery_kwh=87,
         )
-        assert target == 22
+        assert target == 23
+
+    @pytest.mark.parametrize(
+        ("current", "desired", "battery", "registered", "expected"),
+        [
+            (40, 80, 64, 85, 31),      # 30.12
+            (39.5, 80, 50, 50, 41),    # 40.5, from a SoC sensor with decimals
+            (93, 100, 64, 85, 6),      # 5.27, just over the least accepted
+            (0.5, 100, 85, 85, 100),   # 99.5
+        ],
+    )
+    def test_a_fraction_is_rounded_up(self, current, desired, battery, registered, expected):
+        assert calculate_iog_target_percent(current, desired, battery, registered) == expected
+
+    @pytest.mark.parametrize("battery", [50, 58.1, 63.7, 77.4, 87])
+    def test_a_whole_number_stays_as_it_is(self, battery):
+        """Float error must add or lose nothing: 0.55 x 100 is 55.00000000000001."""
+        for delta in range(5, 101):
+            assert calculate_iog_target_percent(100 - delta, 100, battery, battery) == delta
 
     def test_larger_vehicle_scaled_up(self):
         # Plugged-in vehicle bigger than registered — target can exceed
@@ -218,3 +236,14 @@ class TestNextReadyDay:
         ready = calculations.parse_ready_by(ready_by)
         date = calculations.next_ready_day(datetime.fromisoformat(now), ready)
         assert calculations.WEEKDAYS[date.weekday()] == day
+
+
+class TestReadyByNames:
+    def test_read_as_expected_once_spaces_are_collapsed(self):
+        names = [" ".join(calculations.ready_by_name(d).split()) for d in calculations.WEEKDAYS]
+        assert names[0] == "Ready by Monday"
+        assert names[-1] == "Ready by Sunday"
+
+    def test_sort_into_weekday_order(self):
+        names = [calculations.ready_by_name(d) for d in calculations.WEEKDAYS]
+        assert sorted(names) == names

@@ -3,7 +3,7 @@ Number platform for Octopus EVSE IOG Manager.
 
 Per vehicle:
   number.iog_desired_soc_<name>  — desired charge target %
-  number.iog_<name>_calendar_soc_<n>_<day> — the same for one day of the week,
+  number.iog_<name>_ready_by_<day> — the same for one day of the week,
                                    used when the Calendar SoC switch is on
   number.iog_manual_soc_<name>   — "EV SoC at Plug in"; used only when the
                                    vehicle has no SoC sensor (unavailable if it
@@ -23,7 +23,7 @@ from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.restore_state import RestoreEntity
 
-from .calculations import WEEKDAYS
+from .calculations import WEEKDAYS, ready_by_name
 from .const import (
     CONF_VEHICLE_NAME,
     CONF_VEHICLE_SOC_SENSOR,
@@ -127,8 +127,7 @@ class IOGCalendarSocNumber(_IOGNumberBase):
         super().__init__(coordinator, vehicle_name, entry_id, DEFAULT_DESIRED_SOC_PERCENT)
         self._day = day
         self._attr_unique_id = f"{entry_id}_calendar_soc_{day}_{vehicle_slug(vehicle_name)}"
-        # Numbered because Home Assistant lists a device's entities by name
-        self._attr_name = f"Calendar SoC {WEEKDAYS.index(day) + 1} {day.capitalize()}"
+        self._attr_name = ready_by_name(day)
 
     def _push_to_coordinator(self, value: float) -> None:
         self._coordinator.set_calendar_soc(self._vehicle_name, self._day, value)

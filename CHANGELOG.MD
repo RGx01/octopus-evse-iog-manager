@@ -72,6 +72,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   drives the write, leaving no way to have the target worked out again.
 - **Manual Plugged In turns off when another vehicle is plugged in**, including one
   detected by its plug sensor. Before, only another switch did that.
+- **The charge target is rounded up to a whole number**, not down, so the car is never asked for
+  less than it needs: 30.2% is now sent as 31%, not 30%.
 - **The lowest charge target is now 5%**, down from 10%, as Octopus now accepts it.
   Octopus Energy integrations from before August 2026 still refuse less than 10%; with
   one of those, 10% is written.

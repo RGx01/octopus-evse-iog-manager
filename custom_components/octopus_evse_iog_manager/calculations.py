@@ -5,6 +5,7 @@ All functions are pure — no HA dependencies — making them straightforward to
 """
 from __future__ import annotations
 
+import math
 from datetime import date, datetime, time, timedelta
 
 
@@ -60,6 +61,17 @@ def resolve_plug_state(state: str | None) -> bool | None:
     if s in PLUG_FALSY:
         return False
     return None
+
+
+def ready_by_name(day: str) -> str:
+    """
+    The name of a calendar day's entity, as "Ready by Monday".
+
+    Home Assistant lists a device's entities by name, which would put Friday first.
+    Each day has one space fewer before it than the last, and as a space sorts ahead
+    of any letter that puts them in order. It shows a run of spaces as one.
+    """
+    return f"Ready by{' ' * (len(WEEKDAYS) - WEEKDAYS.index(day))}{day.capitalize()}"
 
 
 def parse_ready_by(state: str | None) -> time | None:
@@ -266,6 +278,9 @@ def calculate_iog_target_percent(
     target is purely "how much energy (as % of registered capacity) should
     be dispatched", not an absolute SoC on the registered battery's own scale.
 
+    Octopus takes whole numbers only. A fraction is rounded up, so that the car is
+    never asked for less than it needs.
+
     Args:
         current_soc_percent:     Current SoC of the plugged-in vehicle (0–100).
         desired_soc_percent:     Desired SoC of the plugged-in vehicle (0–100).
@@ -280,7 +295,8 @@ def calculate_iog_target_percent(
     target_percent = (kwh_needed / registered_battery_kwh) * 100.0
     target_percent = max(float(MIN_IOG_TARGET_PERCENT), min(100.0, target_percent))
 
-    return int(target_percent)
+    # Rounded first, or a float error such as 55.00000000000001 would add 1%
+    return math.ceil(round(target_percent, 6))
 
 
 def select_active_vehicle(vehicles: list[dict]) -> dict | None:

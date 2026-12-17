@@ -21,6 +21,9 @@ kwh_needed  = (desired_SoC% − current_SoC%) / 100 × plugged_in_vehicle_kWh
 iog_target% = kwh_needed / registered_battery_kWh × 100
 ```
 
+Octopus only takes a whole number, so a fraction is rounded **up**: 30.2% is sent as 31%.
+That way the car is never asked for less than it needs.
+
 It also estimates the gross grid energy (including charging losses) and the total charging time, so you can see how much will be drawn and how long it will take — separate from what ends up in the battery.
 
 > [!WARNING]
@@ -130,7 +133,7 @@ If you enable or disable one of them yourself, that choice is respected.
 |---|---|
 | `number.…_desired_soc` | Target charge level you want, when **Calendar SoC** is off |
 | `switch.…_calendar_soc` | On to use a target charge level for each day instead. See [The 7-day calendar](#the-7-day-calendar) |
-| `number.…_calendar_soc_1_monday` … `_7_sunday` | Target charge level for each day, when **Calendar SoC** is on |
+| `number.…_ready_by_monday` … `_sunday` | Target charge level for each day, when **Calendar SoC** is on |
 | `number.…_manual_soc` | **EV SoC at Plug in** — the SoC to use for vehicles with no SoC sensor (disabled if a sensor is configured) |
 | `switch.…_manual_plugged_in` | Says the vehicle is plugged in at home, whatever its sensors say (disabled for a lone vehicle with no plug sensor). See [The Manual Plugged In switch](#the-manual-plugged-in-switch) |
 | `button.…_recalculate` | Recalculate and (if applicable) write the target |
@@ -342,8 +345,8 @@ This is during the stabilisation delay, or while a refused write is being tried 
 Each vehicle has a **Calendar SoC** switch:
 
 - **Off** (the default): **Desired SoC** is used for every charge.
-- **On**: the desired SoC is that of one day, from **Calendar SoC 1 Monday** to **Calendar
-  SoC 7 Sunday**. The week repeats until you change it, and every day starts at 100%.
+- **On**: the desired SoC is that of the day the car will be ready, from **Ready by Monday** to
+  **Ready by Sunday**. The week repeats until you change it, and every day starts at 100%.
 
 **The day is the one the charge is for, not the one you plug in on.** It is the day of
 Octopus's next ready-by time. Plugged in on Monday evening to be ready at 06:00, the car
@@ -405,14 +408,14 @@ For one particular car, plugged in or not, read its **Desired SoC In Use**
 | Calendar SoC | It shows | `source` |
 |---|---|---|
 | Off | **Desired SoC** | `flat` |
-| On | The **Calendar SoC** of the day the car will next be ready | `monday` … `sunday` |
+| On | The **Ready by** value of the day the car will next be ready | `monday` … `sunday` |
 
 It follows a change within 30 seconds. With the calendar on it moves to the next day as soon
 as the ready-by time passes, so until a new target is written it is ahead of the one in
 Octopus: for the stabilisation delay, or longer for a car that is asleep or unplugged.
 
 It can only be read. To change the SoC from an automation, set **Desired SoC**, or with the
-calendar on that day's **Calendar SoC**. Turning the calendar on leaves **Desired SoC** as
+calendar on that day's **Ready by** value. Turning the calendar on leaves **Desired SoC** as
 it was, to go back to.
 
 ### A different ready-by time for some days
