@@ -17,7 +17,7 @@ from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
 from .const import CONF_VEHICLE_NAME, CONF_VEHICLES, DOMAIN
 from .coordinator import OctopusIOGCoordinator
-from .entity import vehicle_device_info, vehicle_slug
+from .entity import charger_device_info, vehicle_device_info, vehicle_slug
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -31,8 +31,16 @@ async def async_setup_entry(
     vehicles = entry.data.get(CONF_VEHICLES, [])
     entities: list[SensorEntity] = []
 
-    # Global sensors
+    # The charger's, about whichever vehicle is plugged in
+    names = [v.get(CONF_VEHICLE_NAME, "EV") for v in vehicles]
+    entities.append(IOGConnectedEVSensor(coordinator, entry.entry_id, names))
+    entities.append(IOGConnectedSocSensor(coordinator, entry.entry_id))
+    entities.append(IOGConnectedDesiredSocSensor(coordinator, entry.entry_id))
     entities.append(IOGTargetSensor(coordinator, entry.entry_id))
+    entities.append(IOGConnectedWouldBeTargetSensor(coordinator, entry.entry_id))
+    entities.append(IOGConnectedEnergyRequiredSensor(coordinator, entry.entry_id))
+    entities.append(IOGConnectedChargingTimeSensor(coordinator, entry.entry_id))
+    entities.append(IOGConnectedWaitTimerSensor(coordinator, entry.entry_id))
     entities.append(IOGStatusSensor(coordinator, entry.entry_id))
 
     # Per-vehicle sensors
@@ -41,6 +49,7 @@ async def async_setup_entry(
         entities.append(IOGSessionStateSensor(coordinator, entry.entry_id, name))
         entities.append(IOGWaitTimerSensor(coordinator, entry.entry_id, name))
         entities.append(IOGVehicleSocSensor(coordinator, entry.entry_id, name))
+        entities.append(IOGDesiredSocInUseSensor(coordinator, entry.entry_id, name))
         entities.append(IOGEnergyRequiredSensor(coordinator, entry.entry_id, name))
         entities.append(IOGWouldBeTargetSensor(coordinator, entry.entry_id, name))
         entities.append(IOGEstimatedChargingTimeSensor(coordinator, entry.entry_id, name))
@@ -65,11 +74,103 @@ class IOGBaseSensor(CoordinatorEntity[OctopusIOGCoordinator], SensorEntity):
 
 
 # ---------------------------------------------------------------------------
-# Global sensors
+# The charger's sensors
 # ---------------------------------------------------------------------------
 
-class IOGTargetSensor(IOGBaseSensor):
-    """The charge target % that was (or would be) written to Octopus."""
+NO_VEHICLE = "None"
+
+
+class IOGChargerSensor(IOGBaseSensor):
+    """
+    About whichever vehicle is plugged in, so that automations needn't know which.
+
+    Unknown until the user's values are restored at start-up.
+    """
+
+    def __init__(self, coordinator: OctopusIOGCoordinator, entry_id: str) -> None:
+        super().__init__(coordinator, entry_id)
+        self._attr_device_info = charger_device_info(entry_id)
+
+    def _connected(self) -> dict | None:
+        if not self.coordinator.data or not self.coordinator.entities_restored:
+            return None
+        return self.coordinator.data["connected_vehicle"]
+
+
+class IOGConnectedEVSensor(IOGChargerSensor):
+    """The name of the vehicle plugged in at home, or "None"."""
+
+    _attr_icon = "mdi:car-electric"
+    _attr_device_class = SensorDeviceClass.ENUM
+
+    def __init__(
+        self, coordinator: OctopusIOGCoordinator, entry_id: str, names: list[str]
+    ) -> None:
+        super().__init__(coordinator, entry_id)
+        self._attr_unique_id = f"{entry_id}_connected_ev"
+        self._attr_name = "Connected EV"
+        self._attr_options = [NO_VEHICLE, *dict.fromkeys(names)]
+
+    @property
+    def native_value(self) -> str | None:
+        if not self.coordinator.entities_restored:
+            return None
+        v = self._connected()
+        return v["name"] if v else NO_VEHICLE
+
+
+class IOGConnectedSocSensor(IOGChargerSensor):
+    """The SoC of the vehicle plugged in at home."""
+
+    _attr_native_unit_of_measurement = PERCENTAGE
+    _attr_device_class = SensorDeviceClass.BATTERY
+
+    def __init__(self, coordinator: OctopusIOGCoordinator, entry_id: str) -> None:
+        super().__init__(coordinator, entry_id)
+        self._attr_unique_id = f"{entry_id}_connected_ev_soc"
+        self._attr_name = "EV SoC"
+
+    @property
+    def native_value(self) -> float | None:
+        v = self._connected()
+        return v["current_soc"] if v else None
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any]:
+        v = self._connected()
+        return {"source": v["soc_source"] if v else None}
+
+
+class IOGConnectedDesiredSocSensor(IOGChargerSensor):
+    """The desired SoC in use for the vehicle plugged in at home."""
+
+    _attr_icon = "mdi:battery-check"
+    _attr_native_unit_of_measurement = PERCENTAGE
+
+    def __init__(self, coordinator: OctopusIOGCoordinator, entry_id: str) -> None:
+        super().__init__(coordinator, entry_id)
+        self._attr_unique_id = f"{entry_id}_connected_ev_desired_soc"
+        self._attr_name = "EV Desired SoC"
+
+    @property
+    def native_value(self) -> float | None:
+        v = self._connected()
+        return v["desired_soc"] if v else None
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any]:
+        v = self._connected()
+        return {"source": v["desired_soc_source"] if v else None}
+
+
+class IOGTargetSensor(IOGChargerSensor):
+    """
+    The charge target % last written to Octopus for the vehicle plugged in (or in
+    dry run, that would have been).
+
+    Held for the whole charge, unlike the would-be target, so this is the one an
+    automation may copy.
+    """
 
     _attr_icon = "mdi:battery-charging"
     _attr_native_unit_of_measurement = PERCENTAGE
@@ -78,19 +179,21 @@ class IOGTargetSensor(IOGBaseSensor):
     def __init__(self, coordinator: OctopusIOGCoordinator, entry_id: str) -> None:
         super().__init__(coordinator, entry_id)
         self._attr_unique_id = f"{entry_id}_calculated_target"
-        self._attr_name = "IOG Calculated Charge Target"
+        self._attr_name = "Charge Target"
+        # Its entity id from before it had a device, for new installs too
+        self.entity_id = "sensor.iog_calculated_charge_target"
 
     @property
     def native_value(self) -> int | None:
-        return self.coordinator.data.get("target_percent") if self.coordinator.data else None
+        return self.coordinator.data["target_percent"] if self._connected() else None
 
     @property
     def extra_state_attributes(self) -> dict[str, Any]:
         data = self.coordinator.data
         if not data:
             return {}
-        active = data.get("active_vehicle") or {}
-        calc = data.get("calculation") or {}
+        active = self._connected() or {}
+        calc = active.get("calculation") or {}
         return {
             "active_vehicle": active.get("name"),
             "current_soc_percent": active.get("current_soc"),
@@ -107,7 +210,7 @@ class IOGTargetSensor(IOGBaseSensor):
         }
 
 
-class IOGStatusSensor(IOGBaseSensor):
+class IOGStatusSensor(IOGChargerSensor):
     """Overall integration status."""
 
     _attr_icon = "mdi:information-outline"
@@ -116,6 +219,7 @@ class IOGStatusSensor(IOGBaseSensor):
         super().__init__(coordinator, entry_id)
         self._attr_unique_id = f"{entry_id}_status"
         self._attr_name = "IOG Manager Status"
+        self.entity_id = "sensor.iog_manager_status"
 
     @property
     def native_value(self) -> str | None:
@@ -162,6 +266,16 @@ class IOGSessionStateSensor(IOGVehicleBaseSensor):
     def native_value(self) -> str | None:
         v = self._vehicle_summary()
         return v.get("session_state") if v else None
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any]:
+        v = self._vehicle_summary()
+        if not v:
+            return {}
+        return {
+            "plugged_in_at_home": v.get("plugged_in"),
+            "location": v.get("location"),
+        }
 
 
 class IOGWaitTimerSensor(IOGVehicleBaseSensor):
@@ -210,6 +324,33 @@ class IOGVehicleSocSensor(IOGVehicleBaseSensor):
             "source": v.get("soc_source"),
             "has_soc_sensor": v.get("has_soc_sensor"),
         }
+
+
+class IOGDesiredSocInUseSensor(IOGVehicleBaseSensor):
+    """
+    The desired SoC in force, whether flat or from the calendar.
+
+    One place for automations and dashboards to read it. Unknown until the user's
+    values are restored at start-up, so that nothing acts on a default.
+    """
+
+    _attr_icon = "mdi:battery-check"
+    _attr_native_unit_of_measurement = PERCENTAGE
+
+    def __init__(self, coordinator: OctopusIOGCoordinator, entry_id: str, vehicle_name: str) -> None:
+        super().__init__(coordinator, entry_id, vehicle_name)
+        self._attr_unique_id = f"{entry_id}_desired_soc_in_use_{self._slug}"
+        self._attr_name = "Desired SoC In Use"
+
+    @property
+    def native_value(self) -> float | None:
+        v = self._vehicle_summary()
+        return v.get("desired_soc") if v and self.coordinator.entities_restored else None
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any]:
+        v = self._vehicle_summary()
+        return {"source": v.get("desired_soc_source")} if v else {}
 
 
 class IOGEnergyRequiredSensor(IOGVehicleBaseSensor):
@@ -288,6 +429,7 @@ class IOGWouldBeTargetSensor(IOGVehicleBaseSensor):
             "soc_source": v.get("soc_source"),
             "current_soc_percent": v.get("current_soc"),
             "desired_soc_percent": v.get("desired_soc"),
+            "desired_soc_source": v.get("desired_soc_source"),
             "registered_battery_kwh": (self.coordinator.data or {}).get("registered_battery_kwh"),
             "note": "What would be written to Octopus. Actual write only happens when plugged in and dry run is off.",
         }
@@ -356,3 +498,47 @@ class IOGEstimatedChargingTimeSensor(IOGVehicleBaseSensor):
             "current_soc_percent": v.get("current_soc"),
             "desired_soc_percent": v.get("desired_soc"),
         }
+
+
+# ---------------------------------------------------------------------------
+# The same per-vehicle sensors, for whichever vehicle is plugged in
+# ---------------------------------------------------------------------------
+
+class _ConnectedVehicleMixin:
+    """Points a per-vehicle sensor at the connected vehicle, on the charger's device."""
+
+    _key: str
+    _name: str
+
+    def __init__(self, coordinator: OctopusIOGCoordinator, entry_id: str) -> None:
+        super().__init__(coordinator, entry_id, "")
+        self._attr_unique_id = f"{entry_id}_connected_ev_{self._key}"
+        self._attr_name = self._name
+        self._attr_device_info = charger_device_info(entry_id)
+
+    def _vehicle_summary(self) -> dict | None:
+        if not self.coordinator.data or not self.coordinator.entities_restored:
+            return None
+        return self.coordinator.data["connected_vehicle"]
+
+
+class IOGConnectedWouldBeTargetSensor(_ConnectedVehicleMixin, IOGWouldBeTargetSensor):
+    """Follows the SoC, so falls during a charge. See IOGTargetSensor."""
+
+    _key = "would_be_target"
+    _name = "Would-be Charge Target"
+
+
+class IOGConnectedEnergyRequiredSensor(_ConnectedVehicleMixin, IOGEnergyRequiredSensor):
+    _key = "energy_required"
+    _name = "EV Energy Required"
+
+
+class IOGConnectedChargingTimeSensor(_ConnectedVehicleMixin, IOGEstimatedChargingTimeSensor):
+    _key = "estimated_charging_time"
+    _name = "EV Estimated Charging Time"
+
+
+class IOGConnectedWaitTimerSensor(_ConnectedVehicleMixin, IOGWaitTimerSensor):
+    _key = "wait_timer"
+    _name = "Wait Timer"

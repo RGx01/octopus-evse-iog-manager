@@ -39,6 +39,7 @@ _ALLOWED: dict[str, set[str | None]] = {
     "BATTERY": {None, "MEASUREMENT"},
     "DURATION": {None, "MEASUREMENT", "TOTAL", "TOTAL_INCREASING"},
     "POWER": {None, "MEASUREMENT"},
+    "ENUM": {None},
 }
 
 
